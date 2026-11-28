@@ -172,3 +172,195 @@ export function showInputBox(opts: { prompt: string; value?: string; selectBaseN
     else input.select();
   });
 }
+
+// ------------------------------------------------------------------ folder picker
+
+export interface FolderPickerOptions {
+  title: string;
+  /** Folder shown first (POSIX path, e.g. the remote home). */
+  start: string;
+  /** Sub-folder names of a folder; throws if it can't be read. */
+  list: (dir: string) => Promise<string[]>;
+  /** Extra buttons next to OK (e.g. "Local…"); clicking one resolves `{ button }`. */
+  buttons?: { label: string; title?: string; value: string }[];
+}
+
+export type FolderPickResult = { folder: string } | { button: string } | null;
+
+/** Collapse `//`, `.` and `..` in an absolute POSIX path; keeps a trailing slash. */
+function normalizePosix(p: string): string {
+  const trailing = p.endsWith("/");
+  const out: string[] = [];
+  for (const part of p.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  const s = "/" + out.join("/");
+  return trailing && s !== "/" ? s + "/" : s;
+}
+
+/**
+ * Browse folders like VS Code's "simple file dialog": the input holds a path,
+ * the list shows the sub-folders of its directory part filtered by the last
+ * segment. Enter / click on a folder goes into it; "Open this folder" or OK
+ * accepts. Works with any POSIX file system (used for SSH hosts).
+ */
+export function showFolderPicker(opts: FolderPickerOptions): Promise<FolderPickResult> {
+  current?.close(null);
+  return new Promise((resolve) => {
+    type Row = { kind: "open" | "up" | "dir"; label: string; name?: string };
+    const start = normalizePosix(opts.start.endsWith("/") ? opts.start : opts.start + "/");
+    const input = h("input", { class: "quickpick-input", value: start, spellcheck: "false", autocomplete: "off" });
+    const ok = h("button", { class: "fp-btn primary", text: "OK", title: "Open the folder typed in the box" });
+    const extra = (opts.buttons ?? []).map((b) => {
+      const el = h("button", { class: "fp-btn", text: b.label, title: b.title ?? "" });
+      el.addEventListener("mousedown", (e) => e.preventDefault());
+      el.addEventListener("click", () => close({ button: b.value }));
+      return el;
+    });
+    const msg = h("div", { class: "fp-message" });
+    const list = h("div", { class: "quickpick-list" });
+    const head = h("div", { class: "fp-head" }, h("span", { class: "fp-title", text: opts.title }), ...extra, ok);
+    const box = h("div", { class: "quickpick folder-picker" }, head, input, msg, list);
+    const backdrop = h("div", { class: "quickpick-backdrop" }, box);
+    const prevFocus = document.activeElement as HTMLElement | null;
+    const cache = new Map<string, Promise<string[]>>();
+    let rows: Row[] = [];
+    let sel = 0;
+    let seq = 0;
+
+    const close = (v: FolderPickResult) => {
+      backdrop.remove();
+      current = null;
+      prevFocus?.focus?.();
+      resolve(v);
+    };
+    current = { close };
+
+    const split = () => {
+      const v = input.value.startsWith("/") ? input.value : "/" + input.value;
+      const i = v.lastIndexOf("/");
+      return { dir: normalizePosix(v.slice(0, i + 1) || "/"), filter: v.slice(i + 1) };
+    };
+    const folderOfInput = () => {
+      const { dir, filter } = split();
+      return normalizePosix(filter ? `${dir}${filter}` : dir).replace(/(.)\/$/, "$1");
+    };
+    const load = (dir: string) => {
+      let p = cache.get(dir);
+      if (!p) {
+        p = opts.list(dir).then((names) => names.sort((a, b) => Number(a.startsWith(".")) - Number(b.startsWith(".")) || a.localeCompare(b)));
+        cache.set(dir, p);
+        p.catch(() => cache.delete(dir));
+      }
+      return p;
+    };
+
+    const draw = () => {
+      sel = Math.max(0, Math.min(sel, rows.length - 1));
+      list.replaceChildren(
+        ...rows.map((r, i) => {
+          const el = h("div", { class: `quickpick-item fp-${r.kind}${i === sel ? " selected" : ""}` }, h("span", { class: "qp-label", text: r.label }));
+          el.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            sel = i;
+            activate();
+          });
+          return el;
+        }),
+      );
+      list.children[sel]?.scrollIntoView({ block: "nearest" });
+    };
+
+    const refresh = async () => {
+      const { dir, filter } = split();
+      const mine = ++seq;
+      msg.textContent = "Loading…";
+      msg.classList.remove("error");
+      let names: string[];
+      try {
+        names = await load(dir);
+      } catch (e) {
+        if (mine !== seq) return;
+        // SFTP errors often repeat themselves ("No such file: No such file").
+        const why = (e instanceof Error ? e.message : String(e)).replace(/^(.+): \1$/, "$1");
+        msg.textContent = `Cannot read ${dir}: ${why}`;
+        msg.classList.add("error");
+        rows = dir !== "/" ? [{ kind: "up", label: "📁 .." }] : [];
+        sel = 0;
+        return draw();
+      }
+      if (mine !== seq) return;
+      const f = filter.toLowerCase();
+      const matches = names.filter((n) => n.toLowerCase().startsWith(f));
+      const exact = !!filter && names.includes(filter);
+      msg.textContent = filter
+        ? matches.length
+          ? ""
+          : `No folder named "${filter}" in ${dir}`
+        : `${names.length} folder${names.length === 1 ? "" : "s"} in ${dir}`;
+      rows = [
+        ...(!filter || exact ? [{ kind: "open" as const, label: `✓ Open this folder   ${folderOfInput()}` }] : []),
+        ...(!filter && dir !== "/" ? [{ kind: "up" as const, label: "📁 .." }] : []),
+        ...matches.map((n) => ({ kind: "dir" as const, label: `📁 ${n}`, name: n })),
+      ];
+      // Typing a name highlights the first matching folder (Enter goes into it).
+      sel = filter && exact ? Math.min(1, rows.length - 1) : 0;
+      draw();
+    };
+
+    const navigate = (path: string) => {
+      input.value = normalizePosix(path.endsWith("/") ? path : path + "/");
+      sel = 0;
+      refresh();
+    };
+
+    const activate = () => {
+      const r = rows[sel];
+      const { dir } = split();
+      if (!r || r.kind === "open") return close({ folder: folderOfInput() });
+      if (r.kind === "up") return navigate(dir + "../");
+      navigate(dir + r.name + "/");
+    };
+
+    ok.addEventListener("mousedown", (e) => e.preventDefault());
+    ok.addEventListener("click", () => close({ folder: folderOfInput() }));
+    input.addEventListener("input", () => {
+      sel = 0;
+      refresh();
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") sel = Math.min(sel + 1, rows.length - 1);
+      else if (e.key === "ArrowUp") sel = Math.max(sel - 1, 0);
+      else if (e.key === "Enter") {
+        e.preventDefault();
+        return activate();
+      } else if (e.key === "Tab") {
+        // Complete to the highlighted folder.
+        const r = rows[sel];
+        if (r?.kind === "dir" || r?.kind === "up") {
+          e.preventDefault();
+          activate();
+        }
+        return;
+      } else if (e.key === "Backspace" && input.selectionStart === input.value.length && input.value.endsWith("/") && input.value !== "/") {
+        // Backspace right after a "/" goes up one folder.
+        e.preventDefault();
+        return navigate(split().dir + "../");
+      } else if (e.key === "Escape") return close(null);
+      else return;
+      e.preventDefault();
+      draw();
+    });
+    input.addEventListener("blur", () => setTimeout(() => current?.close === close && document.activeElement !== input && close(null), 150));
+    backdrop.addEventListener("mousedown", (e) => {
+      if (e.target === backdrop) close(null);
+    });
+
+    document.body.append(backdrop);
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    refresh();
+  });
+}

@@ -14,7 +14,7 @@ import { clangdDetails, clangdState, installClangd, onClangdStatus, registerClan
 import { goToWorkspaceSymbol, indexWorkspace, initIndexing, onIndexStatus, registerNavigation } from "./navigation";
 import { h, icon, makeSash } from "./ui/dom";
 import { createMenuBar, type MenuItem } from "./ui/menu";
-import { fuzzyScore, showInputBox, showQuickPick, type PickItem } from "./ui/quickpick";
+import { fuzzyScore, showFolderPicker, showInputBox, showQuickPick, type PickItem } from "./ui/quickpick";
 import { parseSshInput } from "./ssh-command";
 import { connect, connections, disconnect, isRemote, listHosts, onRemoteChange, remoteError, remotePath, setIdentityLookup, splitRemote } from "./remote";
 import { Explorer } from "./ui/explorer";
@@ -394,10 +394,45 @@ async function remoteConnect() {
   }
   saveSettings();
   updateRemoteStatus();
-  const folder = await showInputBox({ prompt: `Folder to open on ${target} (connected as ${conn.user}, signed in with ${conn.auth})`, value: conn.home });
-  if (!folder) return;
+  const auth = conn.auth.replace(/^key (.+)$/, (_, p: string) => `key ${basename(p)}`);
+  const folder = await pickRemoteFolder(target, conn.home, `Open Folder on ${target} — signed in as ${conn.user} (${auth})`, false);
+  if (!folder || folder === "local") return;
   if (!(await editors.closeAll())) return;
-  await openFolder(remotePath(target, folder.startsWith("/") ? folder : `${conn.home.replace(/\/$/, "")}/${folder}`));
+  await openFolder(remotePath(target, folder));
+}
+
+/** Browse folders on an SSH host. Returns a POSIX path, "local" (Local… button) or null. */
+async function pickRemoteFolder(label: string, start: string, title: string, allowLocal: boolean): Promise<string | "local" | null> {
+  const r = await showFolderPicker({
+    title,
+    start,
+    list: async (dir) => (await api.readDir(remotePath(label, dir))).filter((e) => e.is_dir).map((e) => e.name),
+    buttons: allowLocal ? [{ label: "Local…", title: "Open a folder on this computer instead", value: "local" }] : [],
+  });
+  if (!r) return null;
+  return "button" in r ? "local" : r.folder;
+}
+
+/** SSH host that File > Open Folder browses by default: the one of the open remote folder, else the last connected one. */
+function activeRemoteLabel(): string | null {
+  const folder = settings.session.folder;
+  if (isRemote(folder)) return splitRemote(folder).label;
+  return connections().at(-1)?.label ?? null;
+}
+
+/** File > Open Folder: on the SSH host when working remotely (with a Local… button), else the system dialog. */
+async function openFolderDialog() {
+  const label = activeRemoteLabel();
+  if (label) {
+    const folder = settings.session.folder;
+    const conn = connections().find((c) => c.label === label);
+    const start = isRemote(folder) && splitRemote(folder).label === label ? splitRemote(folder).path : (conn?.home ?? "/");
+    const picked = await pickRemoteFolder(label, start, `Open Folder on ${label} (SSH)`, true);
+    if (!picked) return;
+    if (picked !== "local") return openFolder(remotePath(label, picked));
+  }
+  const local = (await openDialog({ directory: true, title: "Open Folder" })) as string | null;
+  if (local) await openFolder(local);
 }
 
 async function remoteClose() {
@@ -650,7 +685,7 @@ async function saveSession() {
 function registerCommands() {
   command("file.new", "File: New File", "Ctrl+N", () => editors.newUntitled());
   command("file.open", "File: Open File...", "Ctrl+O", openFiles);
-  command("file.openFolder", "File: Open Folder...", "Ctrl+Shift+O", () => openFolder());
+  command("file.openFolder", "File: Open Folder...", "Ctrl+Shift+O", () => openFolderDialog());
   command("file.closeFolder", "File: Close Folder", undefined, closeFolder);
   command("remote.connect", "Remote-SSH: Connect to Host...", undefined, remoteConnect);
   command("remote.close", "Remote-SSH: Close Remote Connection", undefined, remoteClose);

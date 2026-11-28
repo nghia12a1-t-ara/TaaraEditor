@@ -4856,7 +4856,7 @@ dependencies = [
 
 [[package]]
 name = "taara-editor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "encoding_rs",
  "globset",
