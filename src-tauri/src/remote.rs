@@ -32,6 +32,24 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)
 }
 
+/// Expand Windows `%VAR%` references (e.g. `%USERPROFILE%\.ssh\id_rsa`); unknown ones are kept.
+fn expand_env(p: &str) -> String {
+    let mut out = String::new();
+    let mut rest = p;
+    while let Some(start) = rest.find('%') {
+        let Some(len) = rest[start + 1..].find('%') else { break };
+        let name = &rest[start + 1..start + 1 + len];
+        out.push_str(&rest[..start]);
+        match std::env::var(name) {
+            Ok(v) if !name.is_empty() => out.push_str(&v),
+            _ => out.push_str(&rest[start..start + len + 2]),
+        }
+        rest = &rest[start + len + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn expand_tilde(p: &str) -> String {
     match (p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")), home()) {
         (Some(rest), Some(h)) => h.join(rest).to_string_lossy().into_owned(),
@@ -93,6 +111,8 @@ pub fn resolve_host(target: &str, config: &str) -> HostConfig {
         Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.parse::<u16>().ok()),
         _ => (host_part.to_string(), None),
     };
+    // [IPv6] literal -> bare address for the TCP connect.
+    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).map(str::to_string).unwrap_or(host);
     let mut cfg = HostConfig { alias: target.to_string(), hostname: host.clone(), user: user_part, port: port.unwrap_or(22), identity_files: vec![] };
     let mut seen = std::collections::HashSet::new();
     for (patterns, opts) in parse_config(config) {
@@ -279,8 +299,13 @@ pub async fn ssh_connect(
     password: Option<String>,
     passphrase: Option<String>,
     accept_host_key: bool,
+    identity: Option<String>,
 ) -> Result<ConnectInfo, String> {
-    let cfg = resolve_host(&target, &config_text());
+    let mut cfg = resolve_host(&target, &config_text());
+    // `ssh -i <key>` pasted by the user: tried before the ssh_config keys.
+    if let Some(id) = identity.filter(|i| !i.trim().is_empty()) {
+        cfg.identity_files.insert(0, expand_tilde(&expand_env(id.trim())));
+    }
     let user = cfg.user.clone().or_else(|| std::env::var("USERNAME").ok()).unwrap_or_else(|| "root".into());
     let rejected = Arc::new(StdMutex::new(None));
     let handler = Client { host: cfg.hostname.clone(), port: cfg.port, accept_new_key: accept_host_key, rejected: rejected.clone() };
@@ -550,6 +575,18 @@ Host *
 
         let other = resolve_host("example.com", CONFIG);
         assert_eq!(other.user.as_deref(), Some("fallback"));
+    }
+
+    #[test]
+    fn pasted_targets_and_key_paths() {
+        let c = resolve_host("worker@nghia-nguyen-lupa11-main.bee0.lge.com:50579", "");
+        assert_eq!((c.user.as_deref(), c.hostname.as_str(), c.port), (Some("worker"), "nghia-nguyen-lupa11-main.bee0.lge.com", 50579));
+        let v6 = resolve_host("me@[fe80::1]:2222", "");
+        assert_eq!((v6.hostname.as_str(), v6.port), ("fe80::1", 2222));
+        std::env::set_var("TAARA_TEST_HOME", r"C:\Users\me");
+        assert_eq!(expand_env(r"%TAARA_TEST_HOME%\.ssh\id_rsa"), r"C:\Users\me\.ssh\id_rsa");
+        assert_eq!(expand_env("100%_not_a_var"), "100%_not_a_var");
+        assert_eq!(expand_env("%NO_SUCH_VAR_TAARA%/k"), "%NO_SUCH_VAR_TAARA%/k");
     }
 
     #[test]

@@ -22,6 +22,13 @@ export interface HostConfig {
   port: number;
 }
 
+/** Key file (`ssh -i`) remembered for a connection label; set by the app from settings. */
+let identityFor: (target: string) => string | undefined = () => undefined;
+
+export function setIdentityLookup(fn: (target: string) => string | undefined) {
+  identityFor = fn;
+}
+
 const conns = new Map<string, RemoteConn>();
 const connecting = new Map<string, Promise<RemoteConn>>();
 const listeners: (() => void)[] = [];
@@ -74,7 +81,7 @@ async function doConnect(target: string): Promise<RemoteConn> {
   let acceptHostKey = false;
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
-      const c = await invoke<RemoteConn>("ssh_connect", { target, password, passphrase, acceptHostKey });
+      const c = await invoke<RemoteConn>("ssh_connect", { target, password, passphrase, acceptHostKey, identity: identityFor(target) ?? null });
       conns.set(target, c);
       listeners.forEach((l) => l());
       return c;

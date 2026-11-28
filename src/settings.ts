@@ -44,6 +44,8 @@ export interface Settings {
   watch: string[];
   /** Automatic updates from GitHub Releases. */
   update: { checkOnStartup: boolean; skipVersion: string };
+  /** Remote SSH: hosts connected to before (not in ~/.ssh/config), newest first. */
+  remote: { recent: { target: string; identity?: string }[] };
   /** First-run welcome tour completed. */
   onboarded: boolean;
   session: {
@@ -91,6 +93,7 @@ const defaults: Settings = {
   breakpoints: {},
   watch: [],
   update: { checkOnStartup: true, skipVersion: "" },
+  remote: { recent: [] },
   onboarded: false,
   session: { folder: null, openFiles: [], activeFile: null },
 };
@@ -107,6 +110,7 @@ export async function loadSettings(): Promise<void> {
       settings.clangd = { ...defaults.clangd, ...(stored.clangd ?? {}) };
       settings.terminal = { ...defaults.terminal, ...(stored.terminal ?? {}) };
       settings.update = { ...defaults.update, ...(stored.update ?? {}) };
+      settings.remote = { ...defaults.remote, ...(stored.remote ?? {}) };
     }
   } catch (e) {
     console.warn("Could not load settings", e);

@@ -14,8 +14,9 @@ import { clangdDetails, clangdState, installClangd, onClangdStatus, registerClan
 import { goToWorkspaceSymbol, indexWorkspace, initIndexing, onIndexStatus, registerNavigation } from "./navigation";
 import { h, icon, makeSash } from "./ui/dom";
 import { createMenuBar, type MenuItem } from "./ui/menu";
-import { showInputBox, showQuickPick } from "./ui/quickpick";
-import { connect, connections, disconnect, isRemote, listHosts, onRemoteChange, remoteError, remotePath, splitRemote } from "./remote";
+import { fuzzyScore, showInputBox, showQuickPick, type PickItem } from "./ui/quickpick";
+import { parseSshInput } from "./ssh-command";
+import { connect, connections, disconnect, isRemote, listHosts, onRemoteChange, remoteError, remotePath, setIdentityLookup, splitRemote } from "./remote";
 import { Explorer } from "./ui/explorer";
 import { SearchView } from "./ui/search-view";
 import { ExtensionsView } from "./ui/extensions-view";
@@ -333,30 +334,65 @@ function updateGitStatus() {
 // ------------------------------------------------------------------ remote SSH
 
 /** Pick a host from ~/.ssh/config (or type user@host), connect, open a folder on it. */
+type HostPick = { target: string; identity?: string } | "__new__";
+
 async function remoteConnect() {
   const hosts = await listHosts().catch(() => []);
-  const items = [
-    ...hosts.map((h) => ({ label: h.alias, description: `${h.user ? h.user + "@" : ""}${h.hostname}${h.port !== 22 ? ":" + h.port : ""}`, value: h.alias })),
-    { label: "+ Add New SSH Host...", description: "user@host or user@host:port", value: "__new__" },
+  const aliases = new Set(hosts.map((h) => h.alias.toLowerCase()));
+  const base: PickItem<HostPick>[] = [
+    ...settings.remote.recent
+      .filter((r) => !aliases.has(r.target.toLowerCase()))
+      .map((r) => ({ label: r.target, description: r.identity ? `recent · key ${basename(r.identity)}` : "recent", value: r })),
+    ...hosts.map((h) => ({ label: h.alias, description: `${h.user ? h.user + "@" : ""}${h.hostname}${h.port !== 22 ? ":" + h.port : ""}  · ~/.ssh/config`, value: { target: h.alias } })),
+    { label: "+ Add New SSH Host...", description: "user@host:port or a full ssh command", value: "__new__" as const },
   ];
-  let target = await showQuickPick(items, { placeholder: "Select an SSH host from ~/.ssh/config, or add a new one" });
-  if (!target) return;
-  if (target === "__new__") {
-    target = await showInputBox({
-      prompt: "SSH connection, e.g. pi@192.168.1.50 or user@server:2222",
-      validate: (v) => (!v.trim() || /^[^\s@]+@[^\s@]+$/.test(v.trim()) ? null : "Format: user@host or user@host:port"),
+  // Typing filters the hosts; pasting `ssh -p 2222 user@host` (or user@host:port) offers to connect to it.
+  const query = async (q: string): Promise<PickItem<HostPick>[]> => {
+    const parsed = parseSshInput(q);
+    const filtered = q
+      ? base
+          .map((i) => ({ i, s: fuzzyScore(q, `${i.label} ${i.description ?? ""}`) }))
+          .filter((x): x is { i: PickItem<HostPick>; s: number } => x.s !== null)
+          .sort((a, b) => b.s - a.s)
+          .map((x) => x.i)
+      : base;
+    if (typeof parsed === "string") return [{ label: "⚠ " + parsed, description: "", value: "__new__" }, ...filtered];
+    if (parsed) {
+      const detail = `user ${parsed.user ?? "(default)"} · host ${parsed.host} · port ${parsed.port}${parsed.identity ? ` · key ${parsed.identity}` : ""}`;
+      return [{ label: `Connect to ${parsed.target}`, description: "", detail, value: { target: parsed.target, identity: parsed.identity } }, ...filtered.filter((i) => i.value !== "__new__")];
+    }
+    return filtered;
+  };
+  let pick = await showQuickPick<HostPick>(base, { placeholder: "Select a host, or paste: ssh -p 2222 user@host / user@host:port", query });
+  if (!pick) return;
+  if (pick === "__new__") {
+    const text = await showInputBox({
+      prompt: "SSH connection: user@host, user@host:port, or a command like  ssh -p 2222 -i ~/.ssh/id_ed25519 user@host",
+      validate: (v) => {
+        const r = parseSshInput(v);
+        return r && typeof r === "object" ? null : typeof r === "string" ? r : "Format: user@host, user@host:port or ssh -p PORT user@host";
+      },
     });
-    if (!target) return;
+    const parsed = text ? parseSshInput(text) : null;
+    if (!parsed || typeof parsed === "string") return;
+    pick = { target: parsed.target, identity: parsed.identity };
   }
+  const { target, identity } = pick;
+  // Remember it first so connect() can find the key; dropped again if the connection fails.
+  const previous = settings.remote.recent;
+  const isConfigAlias = aliases.has(target.toLowerCase());
+  if (!isConfigAlias) settings.remote.recent = [{ target, ...(identity ? { identity } : {}) }, ...previous.filter((r) => r.target !== target)].slice(0, 10);
   statusBar.setRemote(`⇄ SSH: ${target}…`, `Connecting to ${target}`, "remote-active");
   let conn;
   try {
     conn = await connect(target);
   } catch (e) {
+    if (!isConfigAlias && !previous.some((r) => r.target === target)) settings.remote.recent = previous;
     updateRemoteStatus();
     if (!/Cancelled|not accepted/.test(errorMessage(e))) remoteError(e);
     return;
   }
+  saveSettings();
   updateRemoteStatus();
   const folder = await showInputBox({ prompt: `Folder to open on ${target} (connected as ${conn.user}, signed in with ${conn.auth})`, value: conn.home });
   if (!folder) return;
@@ -1045,6 +1081,7 @@ async function main() {
   onIndexStatus((text, detail) => statusBar.setIndexStatus(text, detail, () => indexWorkspace()));
   registerClangdProviders();
   statusBar.onRemoteClick(remoteMenu);
+  setIdentityLookup((target) => settings.remote.recent.find((r) => r.target === target)?.identity);
   onRemoteChange(updateRemoteStatus);
   updateRemoteStatus();
   onClangdStatus((state, text, detail) => {
