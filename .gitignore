@@ -6,3 +6,6 @@ src-tauri/gen/
 # Updater signing keys must never be committed
 *.key
 *.key.password.txt
+
+# Claude Code: personal settings stay local
+.claude/settings.local.json
