@@ -13,6 +13,8 @@ const CATEGORIES: [label: string, openVsxCategory: string][] = [
 
 export interface ExtensionsViewHost {
   reload: () => void;
+  /** An extension with code was installed / removed / enabled / disabled. */
+  codeChanged: () => void;
   pickTheme: () => void;
   pickIconTheme: () => void;
 }
@@ -90,6 +92,7 @@ export class ExtensionsView {
     await loadExtensions();
     if (wasApplied) this.needsReload = true; // upgrade: old contributions are still registered
     else applyContributions(info);
+    if (info.manifest?.main) this.host.codeChanged();
     this.justInstalled.add(info.id);
     this.render();
     const summary = contributionSummary(info);
@@ -97,7 +100,11 @@ export class ExtensionsView {
       const notes = [
         `${info.displayName} ${info.version} was installed.`,
         summary.length ? `Taara uses: ${summary.join(", ")}.` : "",
-        info.hasCode ? "This extension also contains JavaScript code, which Taara Editor cannot run yet." : "",
+        info.manifest?.main
+          ? "Its code runs in Taara's extension host (Node.js); commands are in the Command Palette (Ctrl+Shift+P)."
+          : info.hasCode
+            ? "This is a web-only extension; Taara runs Node.js extensions only."
+            : "",
       ];
       await message(notes.filter(Boolean).join("\n\n"), { title: "Extension installed", kind: "info" });
     }
@@ -110,9 +117,9 @@ export class ExtensionsView {
     this.render();
     try {
       const manifest = await this.manifest(entry).catch(() => null);
-      if (manifest && !manifestSummary(manifest).length) {
+      if (manifest && !manifestSummary(manifest).length && !manifest.main) {
         const ok = await ask(
-          `${entry.displayName ?? entry.name} has no themes, grammars, languages or snippets. It only contains code${manifestHasCode(manifest) ? " (JavaScript)" : ""}, which Taara Editor cannot run yet.\n\nInstall it anyway?`,
+          `${entry.displayName ?? entry.name} has no themes, grammars, languages or snippets${manifestHasCode(manifest) ? ", and its code is for the web only (no Node.js entry point)" : ""}, so Taara Editor cannot use it yet.\n\nInstall it anyway?`,
           { title: "Extension not supported yet", kind: "warning", okLabel: "Install Anyway", cancelLabel: "Cancel" },
         );
         if (!ok) return;
@@ -137,9 +144,10 @@ export class ExtensionsView {
       else applyContributions(ext);
     } else {
       settings.disabledExtensions = [...settings.disabledExtensions, ext.id];
-      this.needsReload = true;
+      if (manifestSummary(ext.manifest).length) this.needsReload = true;
     }
     saveSettings();
+    if (ext.manifest?.main) this.host.codeChanged();
     this.render();
   }
 
@@ -148,9 +156,10 @@ export class ExtensionsView {
       await api.uninstallExtension(ext.id);
       settings.disabledExtensions = settings.disabledExtensions.filter((id) => id !== ext.id);
       saveSettings();
-      if (isApplied(ext.id)) this.needsReload = true;
+      if (isApplied(ext.id) && manifestSummary(ext.manifest).length) this.needsReload = true;
       this.justInstalled.delete(ext.id);
       await loadExtensions();
+      if (ext.manifest?.main) this.host.codeChanged();
       this.render();
     } catch (e) {
       message(errorMessage(e), { title: "Taara Editor", kind: "error" });
@@ -372,7 +381,9 @@ export class ExtensionsView {
         if (summary.length) lines.push(h("div", { class: "ext-compat ok", text: `✓ Taara uses: ${summary.join(", ")}` }));
         if (code)
           lines.push(
-            h("div", { class: `ext-compat ${summary.length ? "partial" : "no"}`, text: summary.length ? "• Its JavaScript features (commands, IntelliSense, debugging…) won't run yet" : "✗ Code-only extension: Taara cannot run it yet" }),
+            manifest?.main
+              ? h("div", { class: "ext-compat ok", text: "✓ Runs in Taara's extension host (Node.js); some VS Code APIs may be missing" })
+              : h("div", { class: `ext-compat ${summary.length ? "partial" : "no"}`, text: summary.length ? "• Its web-only code won't run" : "✗ Web-only extension: Taara cannot run it" }),
           );
         if (!summary.length && !code) lines.push(h("div", { class: "ext-compat no", text: "✗ Nothing Taara can use (these contributions are not supported yet)" }));
         const langs = (manifest?.contributes?.languages ?? []).map((l: any) => l.aliases?.[0] ?? l.id).filter(Boolean);

@@ -18,6 +18,8 @@ use tauri::{AppHandle, Emitter};
 struct Proc {
     child: Child,
     stdin: Option<ChildStdin>,
+    /// Kills everything the process started (e.g. an extension's own tools).
+    job: Option<crate::win::Job>,
 }
 
 #[derive(Default)]
@@ -42,9 +44,19 @@ struct ProcExit {
 /// Start a process whose stdout/stderr are forwarded line by line as
 /// `proc://line` events (used for gdb --interpreter=mi and GDB servers).
 #[tauri::command]
-pub fn proc_start(app: AppHandle, state: tauri::State<'_, Arc<ProcState>>, command: String, args: Vec<String>, cwd: Option<String>) -> Result<u32, String> {
+pub fn proc_start(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<ProcState>>,
+    command: String,
+    args: Vec<String>,
+    cwd: Option<String>,
+    env: Option<HashMap<String, String>>,
+) -> Result<u32, String> {
     let mut cmd = Command::new(&command);
     cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(env) = env {
+        cmd.envs(env);
+    }
     if let Some(dir) = cwd.filter(|d| Path::new(d).is_dir()) {
         cmd.current_dir(dir);
     }
@@ -52,8 +64,9 @@ pub fn proc_start(app: AppHandle, state: tauri::State<'_, Arc<ProcState>>, comma
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
     let stdin = child.stdin.take();
+    let job = crate::win::Job::for_child(&child);
     let id = state.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-    state.procs.lock().unwrap().insert(id, Proc { child, stdin });
+    state.procs.lock().unwrap().insert(id, Proc { child, stdin, job });
 
     let app_err = app.clone();
     std::thread::spawn(move || {
@@ -93,6 +106,9 @@ pub fn proc_write(state: tauri::State<'_, Arc<ProcState>>, id: u32, text: String
 #[tauri::command]
 pub fn proc_kill(state: tauri::State<'_, Arc<ProcState>>, id: u32) {
     if let Some(mut p) = state.procs.lock().unwrap().remove(&id) {
+        if let Some(job) = &p.job {
+            job.terminate();
+        }
         let _ = p.child.kill();
         let _ = p.child.wait();
     }
@@ -100,6 +116,9 @@ pub fn proc_kill(state: tauri::State<'_, Arc<ProcState>>, id: u32) {
 
 pub fn kill_all(state: &ProcState) {
     for (_, mut p) in state.procs.lock().unwrap().drain() {
+        if let Some(job) = &p.job {
+            job.terminate();
+        }
         let _ = p.child.kill();
     }
 }

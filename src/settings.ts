@@ -48,6 +48,10 @@ export interface Settings {
   remote: { recent: { target: string; identity?: string }[] };
   /** First-run welcome tour completed. */
   onboarded: boolean;
+  /** Settings of VS Code extensions, flat keys (e.g. "claudeCode.useTerminal"). */
+  extConfig: Record<string, unknown>;
+  /** Run extension code (Node.js extension host). */
+  extensionHost: { enabled: boolean; machineId: string };
   session: {
     folder: string | null;
     openFiles: string[];
@@ -95,6 +99,8 @@ const defaults: Settings = {
   update: { checkOnStartup: true, skipVersion: "" },
   remote: { recent: [] },
   onboarded: false,
+  extConfig: {},
+  extensionHost: { enabled: true, machineId: "" },
   session: { folder: null, openFiles: [], activeFile: null },
 };
 
@@ -111,6 +117,8 @@ export async function loadSettings(): Promise<void> {
       settings.terminal = { ...defaults.terminal, ...(stored.terminal ?? {}) };
       settings.update = { ...defaults.update, ...(stored.update ?? {}) };
       settings.remote = { ...defaults.remote, ...(stored.remote ?? {}) };
+      settings.extConfig = { ...(stored.extConfig ?? {}) };
+      settings.extensionHost = { ...defaults.extensionHost, ...(stored.extensionHost ?? {}) };
     }
   } catch (e) {
     console.warn("Could not load settings", e);

@@ -62,8 +62,41 @@ fn api_file(detail: &Value, key: &str) -> Result<String, String> {
     }
 }
 
+/// Open VSX target platform of this build (platform-specific extensions ship one .vsix per target).
+const TARGET_PLATFORM: &str = if cfg!(all(windows, target_arch = "aarch64")) {
+    "win32-arm64"
+} else if cfg!(windows) {
+    "win32-x64"
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    "darwin-arm64"
+} else if cfg!(target_os = "macos") {
+    "darwin-x64"
+} else if cfg!(target_arch = "aarch64") {
+    "linux-arm64"
+} else {
+    "linux-x64"
+};
+
+/// Extension details for this platform: the plain endpoint returns an
+/// arbitrary target's files when an extension is platform-specific.
 fn detail(agent: &ureq::Agent, namespace: &str, name: &str) -> Result<Value, String> {
-    get_json(agent, &format!("{API}/{}/{}", check_id(namespace)?, check_id(name)?))
+    let (ns, n) = (check_id(namespace)?, check_id(name)?);
+    let d = get_json(agent, &format!("{API}/{ns}/{n}"))?;
+    let targets = d.get("downloads").and_then(Value::as_object);
+    match targets {
+        Some(t) if t.len() > 1 || (t.len() == 1 && !t.contains_key("universal")) => {
+            if t.contains_key(TARGET_PLATFORM) {
+                get_json(agent, &format!("{API}/{ns}/{n}/{TARGET_PLATFORM}"))
+            } else if t.contains_key("universal") {
+                get_json(agent, &format!("{API}/{ns}/{n}/universal"))
+            } else {
+                let mut list: Vec<_> = t.keys().cloned().collect();
+                list.sort();
+                Err(format!("This extension has no build for {TARGET_PLATFORM} (available: {})", list.join(", ")))
+            }
+        }
+        _ => Ok(d),
+    }
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -166,6 +199,26 @@ pub(crate) fn download_verified(agent: &ureq::Agent, url: &str, expected: &str, 
     if actual != expected {
         let _ = fs::remove_file(dest);
         return Err(format!("Checksum mismatch for the download (expected {expected}, got {actual})"));
+    }
+    Ok(())
+}
+
+/// Unpack a zip into `dest` (zip-slip safe: entries escaping `dest` are skipped).
+pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    let mut zip = zip::ZipArchive::new(fs::File::open(zip_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let out = dest.join(rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        } else {
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut f = fs::File::create(&out).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }

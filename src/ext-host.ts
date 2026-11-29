@@ -1,0 +1,855 @@
+// Runs the code of VS Code extensions: starts the Node.js extension host
+// (src-tauri/exthost/host.js) and serves its requests with Taara's UI
+// (messages, pickers, editors, terminals, status bar, output channels...).
+// Documents, editors, diagnostics and settings are mirrored to the host.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { monaco } from "./monaco-setup";
+import { api, type ExtensionInfo } from "./api";
+import { isRemote } from "./remote";
+import { editors, type Doc } from "./editor-manager";
+import { saveSettings, settings } from "./settings";
+import { installedExtensions } from "./extension-host";
+import { allThemes } from "./themes";
+import { allProblems, onProblemsChanged } from "./problems";
+import { notify, progressNotification } from "./ui/notifications";
+import { showInputBox, showQuickPick } from "./ui/quickpick";
+import { renderCodicons, type StatusBar } from "./ui/statusbar";
+import type { TerminalPanel } from "./ui/terminal-panel";
+
+export interface ExtHostDeps {
+  statusBar: StatusBar;
+  terminal: TerminalPanel;
+  /** Add / remove a Command Palette entry. */
+  registerCommand(id: string, label: string, run: () => unknown): void;
+  unregisterCommand(id: string): void;
+  /** Run one of Taara's own commands; returns false if there is no such command. */
+  runTaaraCommand(id: string): boolean;
+  taaraCommandIds(): string[];
+  openFolder(path: string): Promise<void>;
+  reloadWindow(): void;
+}
+
+type Status = "off" | "starting" | "running" | "stopped" | "crashed" | "no-node";
+
+const HOST_LOG = "Extension Host";
+let deps: ExtHostDeps;
+let procId: number | null = null;
+let status: Status = "off";
+let stopping = false;
+let crashes: number[] = [];
+let nodeDeclined = false;
+const statusListeners: ((s: Status, detail: string) => void)[] = [];
+
+export const extHostStatus = () => status;
+
+export function onExtHostStatus(l: (s: Status, detail: string) => void) {
+  statusListeners.push(l);
+}
+
+function setStatus(s: Status, detail = "") {
+  status = s;
+  statusListeners.forEach((l) => l(s, detail));
+}
+
+function log(text: string) {
+  deps?.terminal.outputUpdate(HOST_LOG, "append", text.endsWith("\n") ? text : text + "\n");
+}
+
+/** Extensions whose code runs in the host (enabled, with a Node.js entry point). */
+export function codeExtensions(): ExtensionInfo[] {
+  return installedExtensions.filter((e) => !settings.disabledExtensions.includes(e.id) && typeof e.manifest?.main === "string");
+}
+
+// ------------------------------------------------------------------ RPC
+
+let nextId = 1;
+const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+let queue: string[] = [];
+let flushing: Promise<void> = Promise.resolve();
+let flushScheduled = false;
+
+/** Messages are batched and written in order (one proc_write per tick). */
+function send(msg: object) {
+  if (procId === null) return;
+  queue.push(JSON.stringify(msg));
+  if (flushScheduled) return;
+  flushScheduled = true;
+  queueMicrotask(() => {
+    flushScheduled = false;
+    const text = queue.join("\n") + "\n";
+    queue = [];
+    const id = procId;
+    flushing = flushing.then(() => (id === null ? undefined : invoke("proc_write", { id, text }).then(() => undefined, (e) => log(`[taara] write failed: ${e}`))));
+  });
+}
+
+export function hostRequest<T = unknown>(m: string, a: object = {}): Promise<T> {
+  if (procId === null) return Promise.reject(new Error("The extension host is not running"));
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    send({ t: "req", id, m, a });
+  });
+}
+
+export function hostNotify(m: string, a: object = {}) {
+  send({ t: "evt", m, a });
+}
+
+type Handler = (a: any) => unknown;
+const handlers: Record<string, Handler> = {};
+const events: Record<string, Handler> = {};
+
+async function onLine(line: string) {
+  let msg: any;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    log(line);
+    return;
+  }
+  if (msg.t === "res") {
+    const p = pending.get(msg.id);
+    if (!p) return;
+    pending.delete(msg.id);
+    if ("e" in msg) p.reject(new Error(msg.e));
+    else p.resolve(msg.r);
+  } else if (msg.t === "req") {
+    try {
+      const fn = handlers[msg.m];
+      if (!fn) throw new Error(`Taara does not support '${msg.m}' yet`);
+      const r = await fn(msg.a ?? {});
+      send({ t: "res", id: msg.id, r: r === undefined ? null : r });
+    } catch (e) {
+      send({ t: "res", id: msg.id, e: e instanceof Error ? e.message : String(e) });
+    }
+  } else if (msg.t === "evt") {
+    try {
+      events[msg.m]?.(msg.a ?? {});
+    } catch (e) {
+      console.error(`[exthost] ${msg.m}`, e);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ lifecycle
+
+interface NodeInfo {
+  path: string;
+  version: string;
+  source: string;
+}
+
+async function findNode(interactive: boolean): Promise<NodeInfo | null> {
+  const node = await invoke<NodeInfo | null>("node_find").catch(() => null);
+  if (node) return node;
+  if (!interactive || nodeDeclined) return null;
+  const names = codeExtensions().map((e) => e.displayName).join(", ");
+  const choice = await notify({
+    severity: "info",
+    message: `${names} need${codeExtensions().length === 1 ? "s" : ""} Node.js to run. Download Node.js 22 LTS from nodejs.org (about 30 MB, checksum verified)?`,
+    items: ["Install Node.js", "Not Now"],
+    source: "Taara Extension Host",
+  });
+  if (choice !== 0) {
+    nodeDeclined = true;
+    return null;
+  }
+  const p = progressNotification("Installing Node.js…", false, () => {});
+  try {
+    const n = await invoke<NodeInfo>("node_install");
+    p.close();
+    notify({ severity: "info", message: `Node.js ${n.version} installed.` });
+    return n;
+  } catch (e) {
+    p.close();
+    notify({ severity: "error", message: `Could not install Node.js: ${e}` });
+    return null;
+  }
+}
+
+let listening = false;
+
+async function listenOnce() {
+  if (listening) return;
+  listening = true;
+  await listen<{ id: number; stream: string; line: string }>("proc://line", (e) => {
+    if (e.payload.id !== procId) return;
+    if (e.payload.stream === "out") onLine(e.payload.line);
+    else log(e.payload.line);
+  });
+  await listen<{ id: number; code: number | null }>("proc://exit", (e) => {
+    if (e.payload.id !== procId) return;
+    procId = null;
+    for (const p of pending.values()) p.reject(new Error("The extension host stopped"));
+    pending.clear();
+    resetUiState();
+    if (stopping) {
+      setStatus("stopped");
+      return;
+    }
+    log(`[taara] extension host exited with code ${e.payload.code ?? "?"}`);
+    const now = Date.now();
+    crashes = [...crashes.filter((t) => now - t < 60000), now];
+    if (crashes.length <= 3) {
+      setStatus("crashed", "restarting");
+      setTimeout(() => startExtensionHost(), 1000);
+    } else {
+      setStatus("crashed", `The extension host crashed ${crashes.length} times in a minute`);
+      notify({ severity: "error", message: "The extension host terminated unexpectedly several times and was not restarted.", items: ["Restart", "Show Log"] }).then((i) => {
+        if (i === 0) {
+          crashes = [];
+          startExtensionHost();
+        } else if (i === 1) deps.terminal.outputShow(HOST_LOG);
+      });
+    }
+  });
+}
+
+function themeKind() {
+  const ui = allThemes().find((t) => t.id === settings.theme)?.uiTheme ?? "vs-dark";
+  return ui === "vs" ? 1 : ui === "hc-black" ? 3 : ui === "hc-light" ? 4 : 2;
+}
+
+function folders() {
+  const f = settings.session.folder;
+  // Remote (ssh://) folders: extensions run locally and can't reach them yet.
+  if (!f || isRemote(f)) return [];
+  const local: string = f;
+  return [{ path: local, name: local.split(/[\\/]/).filter(Boolean).pop() ?? local }];
+}
+
+function editorDefaults() {
+  return {
+    "editor.fontSize": settings.fontSize,
+    "editor.fontFamily": settings.fontFamily,
+    "editor.tabSize": settings.tabSize,
+    "editor.insertSpaces": settings.insertSpaces,
+    "editor.wordWrap": settings.wordWrap ? "on" : "off",
+    "editor.minimap.enabled": settings.minimap,
+    "files.eol": "auto",
+    "window.zoomLevel": 0,
+  };
+}
+
+/** Start (or restart) the host when there are extensions with code. */
+export async function startExtensionHost(interactive = true): Promise<void> {
+  if (!deps || procId !== null || status === "starting") return;
+  if (!settings.extensionHost.enabled) return setStatus("off", "disabled in settings");
+  const exts = codeExtensions();
+  if (!exts.length) return setStatus("off", "no extension needs it");
+  setStatus("starting");
+  const node = await findNode(interactive);
+  if (!node) return setStatus("no-node", "Node.js is not installed");
+  try {
+    await listenOnce();
+    const paths = await invoke<{ script: string; storage: string }>("exthost_paths");
+    if (!settings.extensionHost.machineId) {
+      settings.extensionHost.machineId = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+      saveSettings();
+    }
+    stopping = false;
+    // A page reload loses procId: stop the host the previous page started.
+    const previous = Number(sessionStorage.getItem("taara.exthost.proc"));
+    if (previous) await invoke("proc_kill", { id: previous }).catch(() => {});
+    procId = await invoke<number>("proc_start", {
+      command: node.path,
+      args: [paths.script],
+      cwd: folders()[0]?.path ?? null,
+      env: { VSCODE_PID: "", TAARA_EXTENSION_HOST: "1" },
+    });
+    sessionStorage.setItem("taara.exthost.proc", String(procId));
+    log(`[taara] starting extension host with Node.js ${node.version} (${node.source}: ${node.path})`);
+    const info = await hostRequest<{ node: string; pid: number }>("init", {
+      storage: paths.storage,
+      env: { machineId: settings.extensionHost.machineId, sessionId: crypto.randomUUID(), language: "en", shell: (await deps.terminal.listShells().catch(() => []))[0]?.path ?? "" },
+      config: settings.extConfig,
+      configDefaults: editorDefaults(),
+      folders: folders(),
+      colorThemeKind: themeKind(),
+      extensions: exts.map((e) => ({ path: e.path, manifest: e.manifest })),
+    });
+    registerContributedCommands(exts);
+    syncAllDocuments();
+    syncEditors();
+    syncTabs();
+    lastDiags.clear();
+    syncDiagnostics();
+    setStatus("running", `Node.js ${info.node}, ${exts.length} extension${exts.length === 1 ? "" : "s"}`);
+    await hostRequest("start");
+  } catch (e) {
+    log(`[taara] extension host failed to start: ${e}`);
+    setStatus("crashed", String(e));
+  }
+}
+
+/** Deactivate extensions (lets them clean up, e.g. lock files), then stop the process. */
+export async function stopExtensionHost(timeoutMs = 3000): Promise<void> {
+  if (procId === null) return;
+  stopping = true;
+  const id = procId;
+  await Promise.race([hostRequest("deactivate").catch(() => {}), new Promise((r) => setTimeout(r, timeoutMs))]);
+  await invoke("proc_kill", { id }).catch(() => {});
+  if (procId === id) procId = null;
+  resetUiState();
+  setStatus("stopped");
+}
+
+export async function restartExtensionHost() {
+  await stopExtensionHost();
+  crashes = [];
+  status = "off";
+  await startExtensionHost();
+}
+
+export function showExtensionHostLog() {
+  deps.terminal.outputShow(HOST_LOG, false);
+}
+
+/** Clear everything the extensions put into the UI (status items, terminals stay). */
+function resetUiState() {
+  for (const h of statusHandles) deps.statusBar.removeExtItem(h);
+  statusHandles.clear();
+  for (const id of contributedIds) deps.unregisterCommand(id);
+  contributedIds.clear();
+  for (const p of progress.values()) p.close?.();
+  progress.clear();
+  for (const d of known.values()) d.subs.forEach((s) => s.dispose());
+  known.clear();
+}
+
+// ------------------------------------------------------------------ commands
+
+const contributedIds = new Set<string>();
+const contextKeys = new Map<string, unknown>();
+
+/** Commands from `contributes.commands` appear in the Command Palette before activation. */
+function registerContributedCommands(exts: ExtensionInfo[]) {
+  for (const e of exts) {
+    const c = e.manifest?.contributes ?? {};
+    const hidden = new Set<string>((c.menus?.commandPalette ?? []).filter((m: any) => m.when === "false").map((m: any) => m.command));
+    for (const cmd of c.commands ?? []) {
+      if (!cmd?.command || hidden.has(cmd.command)) continue;
+      const title = typeof cmd.title === "string" ? cmd.title : (cmd.title?.value ?? cmd.command);
+      const category = typeof cmd.category === "string" ? cmd.category : cmd.category?.value;
+      contributedIds.add(cmd.command);
+      deps.registerCommand(cmd.command, category ? `${category}: ${title}` : title, () => executeExtensionCommand(cmd.command));
+    }
+  }
+}
+
+export async function executeExtensionCommand(id: string, args: unknown[] = []) {
+  try {
+    return await hostRequest("executeCommand", { id, args });
+  } catch (e) {
+    notify({ severity: "error", message: `Command '${id}' failed: ${e instanceof Error ? e.message : e}` });
+  }
+}
+
+function isContributed(id: string) {
+  return codeExtensions().some((e) => (e.manifest?.contributes?.commands ?? []).some((c: any) => c?.command === id));
+}
+
+const reviveArg = (a: any) => (a && typeof a === "object" && "$uri" in a ? (a.$uri as string) : a);
+
+async function builtinCommand(id: string, args: any[]): Promise<{ handled: boolean; result?: unknown }> {
+  const [a0, a1] = args.map(reviveArg);
+  switch (id) {
+    case "setContext":
+      contextKeys.set(String(a0), a1);
+      return { handled: true };
+    case "vscode.open":
+    case "vscode.openWith":
+      if (typeof a0 === "string" && /^https?:/i.test(a0)) await invoke("open_external", { url: a0 });
+      else if (typeof a0 === "string") await openKey(a0, {});
+      return { handled: true };
+    case "vscode.diff":
+    case "vscode.changes":
+      // Side-by-side diff of extension documents comes later; show the modified side.
+      if (typeof args[1] === "object" && args[1] && "$uri" in args[1]) await openKey(args[1].$uri, {});
+      return { handled: true };
+    case "vscode.openFolder":
+      if (typeof a0 === "string") await deps.openFolder(a0);
+      return { handled: true };
+    case "workbench.action.reloadWindow":
+      deps.reloadWindow();
+      return { handled: true };
+    case "workbench.action.focusFirstEditorGroup":
+    case "workbench.action.focusActiveEditorGroup":
+      editors.editor.focus();
+      return { handled: true };
+    case "workbench.action.files.save":
+      return { handled: true, result: await editors.save() };
+    case "workbench.action.files.saveAs":
+      return { handled: true, result: await editors.saveAs() };
+    case "workbench.action.closeActiveEditor":
+      return { handled: true, result: await editors.close() };
+    case "workbench.action.openSettings":
+    case "workbench.action.openSettingsJson":
+      notify({ severity: "info", message: `Extension settings are stored in Taara's settings.json under "extConfig"${a0 ? ` (${a0})` : ""}.` });
+      return { handled: true };
+    case "revealInExplorer":
+    case "revealFileInOS":
+    case "workbench.action.lockEditorGroup":
+    case "workbench.action.unlockEditorGroup":
+    case "workbench.action.pinEditor":
+    case "workbench.action.moveEditorToNewWindow":
+    case "workbench.action.terminal.clearSelection":
+    case "notebook.cell.quitEdit":
+      return { handled: true };
+  }
+  if (deps.runTaaraCommand(id)) return { handled: true };
+  return { handled: false };
+}
+
+// ------------------------------------------------------------------ documents
+
+interface Known {
+  key: string;
+  model: monaco.editor.ITextModel;
+  subs: monaco.IDisposable[];
+}
+const known = new Map<Doc, Known>();
+
+export function keyOf(doc: Doc) {
+  return doc.path ?? `untitled:${doc.title}`;
+}
+
+function findDoc(key: string): Doc | undefined {
+  if (key.startsWith("untitled:")) return editors.docs.find((d) => !d.path && d.title === key.slice(9));
+  return editors.findByPath(key);
+}
+
+const toRange = (r: number[]) => new monaco.Range(r[0] + 1, r[1] + 1, r[2] + 1, r[3] + 1);
+
+function openDocInHost(doc: Doc) {
+  const key = keyOf(doc);
+  const model = doc.model;
+  const subs = [
+    model.onDidChangeContent((e) => {
+      hostNotify("documents.change", {
+        key,
+        version: e.versionId,
+        isDirty: editors.isDirty(doc),
+        reason: e.isUndoing ? "undo" : e.isRedoing ? "redo" : undefined,
+        changes: e.changes.map((c) => ({ range: [c.range.startLineNumber - 1, c.range.startColumn - 1, c.range.endLineNumber - 1, c.range.endColumn - 1], text: c.text })),
+      });
+    }),
+    model.onDidChangeLanguage(() => hostNotify("documents.language", { key, languageId: model.getLanguageId() })),
+  ];
+  known.set(doc, { key, model, subs });
+  const text = model.getValueLength() > 20_000_000 ? "" : model.getValue();
+  hostNotify("documents.open", { key, languageId: model.getLanguageId(), text, version: model.getVersionId(), eol: model.getEOL(), isDirty: editors.isDirty(doc) });
+}
+
+function syncAllDocuments() {
+  if (procId === null) return;
+  for (const [doc, k] of [...known]) {
+    if (!editors.docs.includes(doc) || doc.model !== k.model || keyOf(doc) !== k.key) {
+      k.subs.forEach((s) => s.dispose());
+      known.delete(doc);
+      hostNotify("documents.close", { key: k.key });
+    }
+  }
+  for (const doc of editors.docs) if (!known.has(doc)) openDocInHost(doc);
+}
+
+// ------------------------------------------------------------------ editors / tabs
+
+let editorTimer: number | undefined;
+
+function editorState() {
+  const doc = editors.active;
+  if (!doc) return { active: null, editors: [] };
+  const ed = editors.editor;
+  const selections = (ed.getSelections() ?? []).map((s) => [s.selectionStartLineNumber - 1, s.selectionStartColumn - 1, s.positionLineNumber - 1, s.positionColumn - 1]);
+  const visibleRanges = ed.getVisibleRanges().map((r) => [r.startLineNumber - 1, r.startColumn - 1, r.endLineNumber - 1, r.endColumn - 1]);
+  return { active: keyOf(doc), editors: [{ key: keyOf(doc), selections, visibleRanges, viewColumn: 1 }] };
+}
+
+function syncEditors(now = false) {
+  if (procId === null) return;
+  window.clearTimeout(editorTimer);
+  if (now) hostNotify("editors", editorState());
+  else editorTimer = window.setTimeout(() => hostNotify("editors", editorState()), 30);
+}
+
+let tabsTimer: number | undefined;
+
+function syncTabs() {
+  if (procId === null) return;
+  window.clearTimeout(tabsTimer);
+  tabsTimer = window.setTimeout(() => {
+    hostNotify("tabs", {
+      groups: [
+        {
+          viewColumn: 1,
+          isActive: true,
+          tabs: editors.docs.map((d) => ({ label: d.title, kind: "text", key: keyOf(d), isActive: d === editors.active, isDirty: editors.isDirty(d), isPinned: false, isPreview: false })),
+        },
+      ],
+    });
+  }, 50);
+}
+
+// ------------------------------------------------------------------ diagnostics
+
+const extDiagOwners = new Set<string>();
+const extDiags = new Map<string, Map<string, monaco.editor.IMarkerData[]>>(); // owner -> key -> markers
+let lastDiags = new Map<string, string>();
+
+function syncDiagnostics() {
+  if (procId === null) return;
+  const byKey = new Map<string, object[]>();
+  for (const p of allProblems()) {
+    if (extDiagOwners.has(p.source)) continue;
+    const list = byKey.get(p.path) ?? [];
+    list.push({ range: [p.line - 1, p.column - 1, p.line - 1, p.column - 1], message: p.message, severity: p.severity === "error" ? 0 : p.severity === "warning" ? 1 : 2, source: p.source });
+    byKey.set(p.path, list);
+  }
+  const next = new Map<string, string>();
+  for (const [k, v] of byKey) next.set(k, JSON.stringify(v));
+  for (const [k, v] of next) if (lastDiags.get(k) !== v) hostNotify("diagnostics", { key: k, diagnostics: byKey.get(k) });
+  for (const k of lastDiags.keys()) if (!next.has(k)) hostNotify("diagnostics", { key: k, diagnostics: [] });
+  lastDiags = next;
+}
+
+function applyExtDiagnostics(model: monaco.editor.ITextModel) {
+  const key = model.uri.scheme === "file" ? model.uri.fsPath : model.uri.scheme === "untitled" ? `untitled:${model.uri.path}` : model.uri.toString();
+  for (const [owner, map] of extDiags) {
+    const entry = [...map.entries()].find(([k]) => k.toLowerCase() === key.toLowerCase());
+    monaco.editor.setModelMarkers(model, `ext:${owner}`, entry?.[1] ?? []);
+  }
+}
+
+// ------------------------------------------------------------------ edits
+
+function applyTextEdits(text: string, edits: { range: number[]; text: string }[]) {
+  const lineStarts = [0];
+  for (let i = 0; i < text.length; i++) if (text[i] === "\n") lineStarts.push(i + 1);
+  const offset = (l: number, c: number) => Math.min(text.length, (lineStarts[Math.min(l, lineStarts.length - 1)] ?? text.length) + c);
+  const sorted = edits.map((e) => ({ s: offset(e.range[0], e.range[1]), e: offset(e.range[2], e.range[3]), t: e.text })).sort((a, b) => b.s - a.s);
+  for (const e of sorted) text = text.slice(0, e.s) + e.t + text.slice(e.e);
+  return text;
+}
+
+function editModel(model: monaco.editor.ITextModel, edits: { range: number[]; text: string }[], undoStops = true) {
+  if (undoStops) model.pushStackElement();
+  model.pushEditOperations(
+    editors.active?.model === model ? editors.editor.getSelections() : [],
+    edits.map((e) => ({ range: toRange(e.range), text: e.text, forceMoveMarkers: true })),
+    () => null,
+  );
+  if (undoStops) model.pushStackElement();
+}
+
+async function openKey(key: string, o: { selection?: number[]; preserveFocus?: boolean }) {
+  const existing = findDoc(key);
+  if (existing) editors.activate(existing);
+  else if (!key.startsWith("untitled:") && !/^[a-z][\w+.-]+:\/\//i.test(key)) await editors.open(key, { focus: !o.preserveFocus });
+  else return false;
+  if (o.selection) {
+    const r = toRange(o.selection);
+    editors.editor.setSelection(r);
+    editors.editor.revealRangeInCenterIfOutsideViewport(r);
+  }
+  if (!o.preserveFocus) editors.editor.focus();
+  syncAllDocuments();
+  syncEditors(true);
+  return true;
+}
+
+// ------------------------------------------------------------------ requests from extensions
+
+const statusHandles = new Set<string>();
+const progress = new Map<number, { close?: () => void; report?: (m?: string, i?: number) => void }>();
+const terminals = new Map<number, number>(); // host terminal id -> panel session key
+
+Object.assign(handlers, {
+  async message(a: { severity: "info" | "warning" | "error"; message: string; detail?: string; items: string[]; modal: boolean }) {
+    return notify({ severity: a.severity, message: a.message, detail: a.detail, items: a.items, modal: a.modal });
+  },
+  async quickPick(a: { items: { label: string; description?: string; detail?: string; separator?: boolean }[]; placeHolder?: string; title?: string; canPickMany: boolean }) {
+    const items = a.items.map((it, i) => ({ ...it, i })).filter((it) => !it.separator);
+    const r = await showQuickPick(
+      items.map((it) => ({ label: renderCodicons(it.label), description: it.description ? renderCodicons(it.description) : undefined, detail: it.detail, value: it.i })),
+      { placeholder: a.placeHolder ?? a.title ?? "" },
+    );
+    if (r === null) return null;
+    return a.canPickMany ? [r] : r;
+  },
+  async inputBox(a: { value?: string; prompt?: string; placeHolder?: string; title?: string; password: boolean; validationMessage?: string }) {
+    const prompt = [a.title, a.prompt ?? a.placeHolder].filter(Boolean).join(" — ") || "Input";
+    // The extension validates after submit; its message is shown when the box reopens.
+    return showInputBox({ prompt, value: a.value ?? "", password: a.password, initialError: a.validationMessage });
+  },
+  async openDialog(a: { canSelectFiles: boolean; canSelectFolders: boolean; canSelectMany: boolean; defaultPath?: string; title?: string; filters?: Record<string, string[]> }) {
+    const r = await openDialog({
+      directory: a.canSelectFolders && !a.canSelectFiles,
+      multiple: a.canSelectMany,
+      defaultPath: a.defaultPath,
+      title: a.title,
+      filters: a.filters ? Object.entries(a.filters).map(([name, extensions]) => ({ name, extensions })) : undefined,
+    });
+    return r === null ? null : Array.isArray(r) ? r : [r];
+  },
+  async saveDialog(a: { defaultPath?: string; title?: string; filters?: Record<string, string[]> }) {
+    return saveDialog({ defaultPath: a.defaultPath, title: a.title, filters: a.filters ? Object.entries(a.filters).map(([name, extensions]) => ({ name, extensions })) : undefined });
+  },
+  async executeCommand(a: { id: string; args: any[] }) {
+    const b = await builtinCommand(a.id, a.args ?? []);
+    if (b.handled) return b.result ?? null;
+    if (isContributed(a.id)) return hostRequest("executeCommand", { id: a.id, args: a.args });
+    throw new Error(`command '${a.id}' not found`);
+  },
+  getCommands: () => deps.taaraCommandIds(),
+  async "config.update"(a: { key: string; value: unknown }) {
+    if (a.value === null) delete settings.extConfig[a.key];
+    else settings.extConfig[a.key] = a.value;
+    saveSettings();
+    hostNotify("config.changed", { values: { [a.key]: a.value } });
+    return true;
+  },
+  openDocument: () => null,
+  async showTextDocument(a: { key: string; selection?: number[]; preserveFocus: boolean }) {
+    return openKey(a.key, a);
+  },
+  async newUntitled(a: { language?: string; content: string }) {
+    const doc = editors.newUntitled(a.language ?? "plaintext");
+    if (a.content) doc.model.setValue(a.content);
+    doc.savedVersion = doc.model.getAlternativeVersionId();
+    syncAllDocuments();
+    syncEditors(true);
+    return keyOf(doc);
+  },
+  async "editor.edit"(a: { key: string; edits: { range?: number[]; text?: string; eol?: string }[]; undoStopBefore: boolean }) {
+    const doc = findDoc(a.key);
+    if (!doc) return false;
+    const text = a.edits.filter((e) => e.range) as { range: number[]; text: string }[];
+    if (text.length) editModel(doc.model, text, a.undoStopBefore);
+    const eol = a.edits.find((e) => e.eol)?.eol;
+    if (eol) doc.model.pushEOL(eol === "\r\n" ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
+    return true;
+  },
+  async "editor.insertSnippet"(a: { key: string; snippet: string; ranges?: number[][] }) {
+    const doc = findDoc(a.key);
+    if (!doc) return false;
+    if (editors.active !== doc) editors.activate(doc);
+    if (a.ranges?.length) editors.editor.setSelections(a.ranges.map((r) => new monaco.Selection(r[0] + 1, r[1] + 1, r[2] + 1, r[3] + 1)));
+    const ctrl = editors.editor.getContribution("snippetController2") as { insert(template: string): void } | null;
+    if (ctrl) ctrl.insert(a.snippet);
+    else editors.editor.trigger("exthost", "type", { text: a.snippet });
+    return true;
+  },
+  async applyEdit(a: { edits: { kind: string; key: string; range?: number[]; text?: string; newKey?: string; overwrite?: boolean; ignoreIfExists?: boolean; contents?: string }[] }) {
+    const byKey = new Map<string, { range: number[]; text: string }[]>();
+    for (const e of a.edits) {
+      if (e.kind === "create") {
+        const exists = await api.readTextFile(e.key).then(() => true, () => false);
+        if (exists && e.ignoreIfExists) continue;
+        if (exists && !e.overwrite) return false;
+        await invoke("create_dir", { path: e.key.replace(/[\\/][^\\/]*$/, "") }).catch(() => {});
+        await invoke("write_text_file", { path: e.key, content: e.contents ?? "", encoding: "utf-8" });
+      } else if (e.kind === "rename" && e.newKey) {
+        await invoke("rename_path", { from: e.key, to: e.newKey });
+        await editors.onPathRenamed(e.key, e.newKey);
+      } else if (e.kind === "delete") {
+        return false; // not supported yet
+      } else if (e.kind === "text" && e.range) {
+        const list = byKey.get(e.key) ?? [];
+        list.push({ range: e.range, text: e.text ?? "" });
+        byKey.set(e.key, list);
+      }
+    }
+    for (const [key, edits] of byKey) {
+      const doc = findDoc(key);
+      if (doc) editModel(doc.model, edits);
+      else {
+        const file = await api.readTextFile(key);
+        await api.writeTextFile(key, applyTextEdits(file.content, edits), file.encoding);
+      }
+    }
+    return true;
+  },
+  async saveDocument(a: { key: string }) {
+    const doc = findDoc(a.key);
+    return doc ? editors.save(doc) : false;
+  },
+  async saveAll() {
+    await editors.saveAll();
+    return editors.dirtyDocs.length === 0;
+  },
+  getLanguages: () => monaco.languages.getLanguages().map((l) => l.id),
+  async setLanguage(a: { key: string; languageId: string }) {
+    const doc = findDoc(a.key);
+    if (doc) monaco.editor.setModelLanguage(doc.model, a.languageId);
+    return true;
+  },
+  "clipboard.read": () => navigator.clipboard.readText().catch(() => ""),
+  "clipboard.write": (a: { text: string }) => navigator.clipboard.writeText(a.text).then(() => true),
+  async openExternal(a: { url: string }) {
+    await invoke("open_external", { url: a.url });
+    return true;
+  },
+  "secrets.get": (a: { extension: string; key: string }) => invoke("secret_get", { extension: a.extension, name: a.key }),
+  "secrets.set": (a: { extension: string; key: string; value: string }) => invoke("secret_set", { extension: a.extension, name: a.key, value: a.value }),
+  "secrets.delete": (a: { extension: string; key: string }) => invoke("secret_delete", { extension: a.extension, name: a.key }),
+  async "terminal.create"(a: { id: number; name: string; cwd?: string; env?: Record<string, string | null>; shellPath?: string; shellArgs?: string[] | string; hideFromUser: boolean }) {
+    const key = await deps.terminal.createForExtension(a);
+    terminals.set(a.id, key);
+    return null;
+  },
+  async "tabs.close"(a: { tabs: { kind: string; key?: string }[] }) {
+    for (const t of a.tabs) {
+      const doc = t.key ? findDoc(t.key) : undefined;
+      if (doc && !(await editors.close(doc))) return false;
+    }
+    return true;
+  },
+} satisfies Record<string, Handler>);
+
+// ------------------------------------------------------------------ notifications from extensions
+
+Object.assign(events, {
+  "commands.registered": () => {},
+  "commands.unregistered": () => {},
+  "statusBar.update": (a: { handle: string; text: string; tooltip: string; alignment: number; priority: number; visible: boolean; backgroundColor?: string; command?: { command: string; arguments: unknown[] } }) => {
+    statusHandles.add(a.handle);
+    const cmd = a.command;
+    deps.statusBar.setExtItem({
+      handle: a.handle,
+      text: a.text,
+      tooltip: a.tooltip,
+      alignment: a.alignment,
+      priority: a.priority,
+      visible: a.visible,
+      backgroundColor: a.backgroundColor,
+      onClick: cmd ? () => runCommandFromUi(cmd.command, cmd.arguments) : undefined,
+    });
+  },
+  "statusBar.dispose": (a: { handle: string }) => {
+    statusHandles.delete(a.handle);
+    deps.statusBar.removeExtItem(a.handle);
+  },
+  "statusMessage.set": (a: { id: number; text: string }) => deps.statusBar.setMessage(a.id, a.text),
+  "statusMessage.clear": (a: { id: number }) => deps.statusBar.setMessage(a.id, null),
+  "output.create": (a: { name: string }) => deps.terminal.outputCreate(a.name),
+  "output.update": (a: { name: string; op: "append" | "replace" | "clear"; text: string }) => deps.terminal.outputUpdate(a.name, a.op, a.text),
+  "output.show": (a: { name: string; preserveFocus: boolean }) => deps.terminal.outputShow(a.name, a.preserveFocus),
+  "output.dispose": (a: { name: string }) => deps.terminal.outputDispose(a.name),
+  "progress.start": (a: { id: number; title?: string; location: number; cancellable: boolean }) => {
+    if (a.location === 15) {
+      const p = progressNotification(a.title ?? "Working…", a.cancellable, () => hostNotify("progress.cancel", { id: a.id }));
+      progress.set(a.id, { close: p.close, report: p.report });
+    } else {
+      deps.statusBar.setMessage(100000 + a.id, `⟳ ${a.title ?? ""}`);
+      progress.set(a.id, {
+        close: () => deps.statusBar.setMessage(100000 + a.id, null),
+        report: (m) => deps.statusBar.setMessage(100000 + a.id, `⟳ ${[a.title, m].filter(Boolean).join(": ")}`),
+      });
+    }
+  },
+  "progress.report": (a: { id: number; message?: string; increment?: number }) => progress.get(a.id)?.report?.(a.message, a.increment),
+  "progress.end": (a: { id: number }) => {
+    progress.get(a.id)?.close?.();
+    progress.delete(a.id);
+  },
+  "diagnostics.set": (a: { owner: string; key: string; diagnostics: { range: number[]; message: string; severity: number; source?: string; code?: string }[] }) => {
+    extDiagOwners.add(a.owner);
+    const map = extDiags.get(a.owner) ?? new Map();
+    extDiags.set(a.owner, map);
+    const sev = [monaco.MarkerSeverity.Error, monaco.MarkerSeverity.Warning, monaco.MarkerSeverity.Info, monaco.MarkerSeverity.Hint];
+    map.set(
+      a.key,
+      a.diagnostics.map((d) => ({ startLineNumber: d.range[0] + 1, startColumn: d.range[1] + 1, endLineNumber: d.range[2] + 1, endColumn: d.range[3] + 1, message: d.message, severity: sev[d.severity] ?? sev[0], source: d.source ?? a.owner, code: d.code })),
+    );
+    const doc = findDoc(a.key);
+    if (doc) applyExtDiagnostics(doc.model);
+  },
+  "editor.select": (a: { key: string; selections: number[][] }) => {
+    if (editors.active && keyOf(editors.active) === a.key) editors.editor.setSelections(a.selections.map((s) => new monaco.Selection(s[0] + 1, s[1] + 1, s[2] + 1, s[3] + 1)));
+  },
+  "editor.reveal": (a: { key: string; range: number[]; type: number }) => {
+    if (!editors.active || keyOf(editors.active) !== a.key) return;
+    const r = toRange(a.range);
+    if (a.type === 1) editors.editor.revealRangeInCenter(r);
+    else if (a.type === 2) editors.editor.revealRangeInCenterIfOutsideViewport(r);
+    else if (a.type === 3) editors.editor.revealRangeAtTop(r);
+    else editors.editor.revealRange(r);
+  },
+  "decorationType.create": () => {},
+  "decorationType.dispose": () => {},
+  "editor.decorations": () => {},
+  "extension.activated": (a: { id: string; ms: number; reason: string }) => log(`[taara] activated ${a.id} in ${a.ms} ms (${a.reason})`),
+  "extension.error": (a: { id: string; message: string }) => {
+    const name = codeExtensions().find((e) => e.id.toLowerCase() === a.id)?.displayName ?? a.id;
+    notify({ severity: "error", message: `Activating extension '${name}' failed: ${a.message}`, items: ["Show Log"] }).then((i) => i === 0 && showExtensionHostLog());
+  },
+  "terminal.sendText": (a: { id: number; text: string }) => {
+    const key = terminals.get(a.id);
+    if (key !== undefined) deps.terminal.sendText(key, a.text);
+  },
+  "terminal.show": (a: { id: number; preserveFocus: boolean }) => {
+    const key = terminals.get(a.id);
+    if (key !== undefined) deps.terminal.showTerminal(key, !a.preserveFocus);
+  },
+  "terminal.dispose": (a: { id: number }) => {
+    const key = terminals.get(a.id);
+    if (key !== undefined) deps.terminal.killTerminal(key);
+    terminals.delete(a.id);
+  },
+  "virtualDocument.changed": () => {},
+  "webviewView.register": () => {},
+  "webviewView.unregister": () => {},
+} satisfies Record<string, Handler>);
+
+async function runCommandFromUi(id: string, args: unknown[] = []) {
+  const b = await builtinCommand(id, args).catch(() => ({ handled: false }));
+  if (!b.handled) await executeExtensionCommand(id, args);
+}
+
+// ------------------------------------------------------------------ setup
+
+export function initExtensionHost(d: ExtHostDeps) {
+  deps = d;
+  editors.on("docs", () => {
+    syncAllDocuments();
+    syncTabs();
+  });
+  editors.on("active", () => {
+    syncAllDocuments();
+    syncEditors();
+    syncTabs();
+  });
+  editors.on("cursor", () => syncEditors());
+  editors.on("content", () => syncTabs());
+  editors.editor.onDidScrollChange(() => syncEditors());
+  editors.onSaved((path) => {
+    const doc = editors.findByPath(path);
+    if (doc) hostNotify("documents.save", { key: keyOf(doc) });
+  });
+  onProblemsChanged(() => syncDiagnostics());
+  monaco.editor.onDidCreateModel((m) => {
+    if (extDiags.size) applyExtDiagnostics(m);
+  });
+  window.addEventListener("focus", () => hostNotify("window.focus", { focused: true }));
+  window.addEventListener("blur", () => hostNotify("window.focus", { focused: false }));
+  d.terminal.onExtensionTerminalExit = (key, code) => {
+    for (const [id, k] of terminals) {
+      if (k !== key) continue;
+      terminals.delete(id);
+      hostNotify("terminal.closed", { id, code });
+    }
+  };
+}
+
+/** The open folder changed. */
+export function extHostFoldersChanged() {
+  hostNotify("workspace.folders", { folders: folders() });
+}
+
+export function extHostThemeChanged() {
+  hostNotify("theme", { kind: themeKind() });
+}

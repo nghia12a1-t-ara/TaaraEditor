@@ -34,6 +34,8 @@ interface Session {
   task?: { name: string; resolve: (r: TaskResult) => void };
   /** Remote shell over SSH (instead of a local pseudo terminal). */
   remoteId?: number;
+  /** Text sent by an extension before the shell process was ready. */
+  pending?: string;
 }
 
 export interface TaskResult {
@@ -78,6 +80,16 @@ export class TerminalPanel {
   private problemsTitle = h("span", { class: "panel-title", text: "PROBLEMS" });
   private terminalTitle = h("span", { class: "panel-title", text: "TERMINAL" });
   private debugTitle = h("span", { class: "panel-title", text: "DEBUG CONSOLE" });
+  private outputTitle = h("span", { class: "panel-title", text: "OUTPUT" });
+  private outputSelect = h("select", { class: "input output-select", title: "Output channel" });
+  private outputText = h("pre", { class: "output-text", tabindex: "0" });
+  private outputEl = h("div", { class: "panel-body output-view" }, this.outputText);
+  private outputActions: HTMLElement;
+  /** Extension output channels (name -> text). */
+  private channels = new Map<string, string>();
+  private outputChannel = "";
+  /** Extension terminals: called when one exits (session key, exit code). */
+  onExtensionTerminalExit: (key: number, code: number | null) => void = () => {};
   private debugOut = h("div", { class: "debug-console-output" });
   private debugInput = h("input", { class: "input debug-console-input", placeholder: "GDB command (e.g. info registers, p/x var, monitor reset)", spellcheck: "false" });
   private debugEl = h("div", { class: "panel-body debug-console" }, this.debugOut, h("div", { class: "debug-console-prompt" }, h("span", { text: "›" }), this.debugInput));
@@ -85,7 +97,7 @@ export class TerminalPanel {
   private debugHistoryPos = 0;
   onDebugCommand: (cmd: string) => void = () => {};
   private terminalActions: HTMLElement;
-  private view: "terminal" | "problems" | "debug" = "terminal";
+  private view: "terminal" | "problems" | "debug" | "output" = "terminal";
   private maximized = false;
 
   constructor(private el: HTMLElement, private sash: HTMLElement) {
@@ -99,6 +111,20 @@ export class TerminalPanel {
     this.problemsTitle.addEventListener("click", () => this.showView("problems"));
     this.terminalTitle.addEventListener("click", () => this.showView("terminal"));
     this.debugTitle.addEventListener("click", () => this.showView("debug"));
+    this.outputTitle.addEventListener("click", () => this.showView("output"));
+    this.outputSelect.addEventListener("change", () => {
+      this.outputChannel = this.outputSelect.value;
+      this.renderOutput();
+    });
+    this.outputActions = h(
+      "div",
+      { class: "view-actions" },
+      this.outputSelect,
+      this.action("clearAll", "Clear Output", () => {
+        if (this.outputChannel) this.channels.set(this.outputChannel, "");
+        this.renderOutput();
+      }),
+    );
     this.debugInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && this.debugInput.value.trim()) {
         const cmd = this.debugInput.value.trim();
@@ -121,8 +147,10 @@ export class TerminalPanel {
         this.problemsTitle,
         this.terminalTitle,
         this.debugTitle,
+        this.outputTitle,
         this.tabs,
         this.terminalActions,
+        this.outputActions,
         h(
           "div",
           { class: "view-actions" },
@@ -133,6 +161,7 @@ export class TerminalPanel {
       this.body,
       this.problemsEl,
       this.debugEl,
+      this.outputEl,
     );
     onProblemsChanged(() => this.renderProblems());
     this.renderProblems();
@@ -170,6 +199,7 @@ export class TerminalPanel {
       } else {
         s.term.write(`\r\n\x1b[90m[Process exited with code ${e.payload.code ?? "?"}. Press any key to close the terminal.]\x1b[0m\r\n`);
       }
+      this.onExtensionTerminalExit(s.key, e.payload.code);
       this.renderTabs();
     });
     this.applyVisibility();
@@ -194,6 +224,10 @@ export class TerminalPanel {
     this.body.style.display = term ? "" : "none";
     this.problemsEl.style.display = this.view === "problems" ? "" : "none";
     this.debugEl.style.display = this.view === "debug" ? "" : "none";
+    this.outputEl.style.display = this.view === "output" ? "" : "none";
+    this.outputActions.style.display = this.view === "output" ? "" : "none";
+    this.outputTitle.style.display = this.channels.size ? "" : "none";
+    this.outputTitle.classList.toggle("active", this.view === "output");
     this.tabs.style.display = term ? "" : "none";
     this.terminalActions.style.display = term ? "" : "none";
     this.terminalTitle.classList.toggle("active", term);
@@ -308,7 +342,7 @@ export class TerminalPanel {
     this.debugOut.replaceChildren();
   }
 
-  showView(view: "terminal" | "problems" | "debug") {
+  showView(view: "terminal" | "problems" | "debug" | "output") {
     this.view = view;
     if (!settings.panelVisible) {
       settings.panelVisible = true;
@@ -319,7 +353,89 @@ export class TerminalPanel {
     this.fitActive();
     if (view === "problems") this.problemsEl.focus();
     else if (view === "debug") this.debugInput.focus();
+    else if (view === "output") this.renderOutput();
     else this.active?.term.focus();
+  }
+
+  // ---------------------------------------------------------------- output channels
+
+  outputCreate(name: string) {
+    if (!this.channels.has(name)) this.channels.set(name, "");
+    if (!this.outputChannel) this.outputChannel = name;
+    this.renderOutputSelect();
+    this.applyVisibility();
+  }
+
+  outputUpdate(name: string, op: "append" | "replace" | "clear", text: string) {
+    if (!this.channels.has(name)) this.outputCreate(name);
+    let cur = this.channels.get(name) ?? "";
+    cur = op === "append" ? cur + text : op === "replace" ? text : "";
+    // Keep each channel bounded (last ~1 MB).
+    if (cur.length > 1_000_000) cur = cur.slice(cur.length - 800_000);
+    this.channels.set(name, cur);
+    if (this.view === "output" && this.outputChannel === name && settings.panelVisible) this.renderOutput();
+  }
+
+  outputShow(name: string, preserveFocus = true) {
+    this.outputCreate(name);
+    this.outputChannel = name;
+    this.renderOutputSelect();
+    this.showView("output");
+    if (!preserveFocus) this.outputText.focus();
+  }
+
+  outputDispose(name: string) {
+    this.channels.delete(name);
+    if (this.outputChannel === name) this.outputChannel = this.channels.keys().next().value ?? "";
+    this.renderOutputSelect();
+    this.applyVisibility();
+    if (this.view === "output") this.renderOutput();
+  }
+
+  private renderOutputSelect() {
+    const names = [...this.channels.keys()].sort((a, b) => a.localeCompare(b));
+    this.outputSelect.replaceChildren(...names.map((n) => h("option", { value: n, text: n })));
+    this.outputSelect.value = this.outputChannel;
+  }
+
+  private renderOutput() {
+    const atBottom = this.outputText.scrollTop + this.outputText.clientHeight >= this.outputText.scrollHeight - 4;
+    this.outputText.textContent = this.channels.get(this.outputChannel) ?? "";
+    if (atBottom) this.outputText.scrollTop = this.outputText.scrollHeight;
+  }
+
+  // ---------------------------------------------------------------- extension terminals
+
+  /** Create a terminal for an extension (`vscode.window.createTerminal`). Returns its key. */
+  async createForExtension(o: { name: string; shellPath?: string; shellArgs?: string[] | string; cwd?: string; env?: Record<string, string | null>; hideFromUser?: boolean }): Promise<number> {
+    const base = o.shellPath ? null : await this.defaultShell();
+    const args = Array.isArray(o.shellArgs) ? o.shellArgs : o.shellArgs ? [o.shellArgs] : (base?.args ?? []);
+    const shell: ShellInfo = { name: o.name, path: o.shellPath ?? base?.path ?? "cmd.exe", args };
+    const before = this.nextKey;
+    await this.create(shell, undefined, { cwd: o.cwd, env: o.env, focus: false, show: !o.hideFromUser });
+    return this.sessions.find((s) => s.key > before)?.key ?? -1;
+  }
+
+  sendText(key: number, text: string) {
+    const s = this.sessions.find((x) => x.key === key);
+    if (!s || s.exited) return;
+    if (s.ptyId !== null) invoke("pty_write", { id: s.ptyId, data: text }).catch(() => {});
+    else s.pending = (s.pending ?? "") + text;
+  }
+
+  showTerminal(key: number, focus: boolean) {
+    const s = this.sessions.find((x) => x.key === key);
+    if (!s) return;
+    this.view = "terminal";
+    if (!settings.panelVisible) settings.panelVisible = true;
+    this.applyVisibility();
+    this.activate(s);
+    if (focus) s.term.focus();
+  }
+
+  killTerminal(key: number) {
+    const s = this.sessions.find((x) => x.key === key);
+    if (s) this.kill(s, false);
   }
 
   private renderProblems() {
@@ -359,7 +475,7 @@ export class TerminalPanel {
   }
 
   /** Open a new terminal in the workspace folder (or run a task in it). */
-  async create(shell?: ShellInfo, task?: { name: string; command: string; cwd: string; resolve: (r: TaskResult) => void }) {
+  async create(shell?: ShellInfo, task?: { name: string; command: string; cwd: string; resolve: (r: TaskResult) => void }, extra?: { cwd?: string; env?: Record<string, string | null>; focus?: boolean; show?: boolean }) {
     // In a remote (ssh://) folder, new terminals are shells on the host.
     const folder = settings.session.folder;
     const remoteTarget = !task && (shell ? isRemote(shell.path) : isRemote(folder)) ? (shell?.path ?? folder!) : null;
@@ -367,10 +483,12 @@ export class TerminalPanel {
     if (!task) shell ??= await this.defaultShell();
     if (!shell && !task) return;
     shell ??= { name: task!.name, path: "cmd.exe", args: [] };
-    this.view = "terminal";
-    if (!settings.panelVisible) settings.panelVisible = true;
-    saveSettings();
-    this.applyVisibility();
+    if (extra?.show !== false) {
+      this.view = "terminal";
+      if (!settings.panelVisible) settings.panelVisible = true;
+      saveSettings();
+      this.applyVisibility();
+    }
     const theme = terminalTheme();
     const term = new Terminal({
       fontFamily: settings.fontFamily,
@@ -389,7 +507,7 @@ export class TerminalPanel {
       key: ++this.nextKey,
       ptyId: null,
       shell,
-      cwd: task?.cwd ?? remoteTarget ?? settings.session.folder,
+      cwd: extra?.cwd ?? task?.cwd ?? remoteTarget ?? settings.session.folder,
       term,
       fit,
       el,
@@ -424,7 +542,11 @@ export class TerminalPanel {
         term.write(`\x1b[36m * Executing task: ${task.command}\x1b[0m\r\n\r\n`);
         s.ptyId = await invoke<number>("pty_spawn_task", { command: task.command, cwd: task.cwd, cols: term.cols, rows: term.rows });
       } else {
-        s.ptyId = await invoke<number>("pty_spawn", { shell: shell.path, args: shell.args, cwd: s.cwd, cols: term.cols, rows: term.rows });
+        s.ptyId = await invoke<number>("pty_spawn", { shell: shell.path, args: shell.args, cwd: s.cwd, cols: term.cols, rows: term.rows, env: extra?.env ?? null });
+        if (s.pending) {
+          invoke("pty_write", { id: s.ptyId, data: s.pending }).catch(() => {});
+          s.pending = undefined;
+        }
       }
     } catch (e) {
       term.write(`\x1b[31mCould not start ${shell.name}: ${e}\x1b[0m\r\n`);
@@ -432,7 +554,7 @@ export class TerminalPanel {
       task?.resolve({ code: -1, lines: [String(e)] });
     }
     this.renderTabs();
-    if (!task) term.focus();
+    if (!task && extra?.focus !== false) term.focus();
   }
 
   /** Copy/paste like VS Code; let app-level shortcuts through. */

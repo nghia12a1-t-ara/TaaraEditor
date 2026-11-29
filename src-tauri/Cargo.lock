@@ -4875,6 +4875,7 @@ dependencies = [
  "tauri-plugin-window-state",
  "tokio",
  "ureq",
+ "windows-sys 0.61.2",
  "zip 2.6.1",
 ]
 

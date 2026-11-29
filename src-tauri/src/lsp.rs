@@ -153,7 +153,7 @@ pub struct ClangdInfo {
 
 const CLANGD_EXE: &str = if cfg!(windows) { "clangd.exe" } else { "clangd" };
 
-fn tools_dir(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn tools_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("tools");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
@@ -248,24 +248,8 @@ pub async fn clangd_install(app: AppHandle) -> Result<ClangdInfo, String> {
             .ok_or("GitHub did not publish a SHA-256 digest for clangd; refusing to install")?
             .to_ascii_lowercase();
         let zip_path = tools2.join(".download-clangd.zip");
-        let result = crate::marketplace::download_verified(&agent, url, &digest, &zip_path, 300 * 1024 * 1024).and_then(|_| {
-            let mut zip = zip::ZipArchive::new(fs::File::open(&zip_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            for i in 0..zip.len() {
-                let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-                let Some(rel) = entry.enclosed_name() else { continue };
-                let out = tools2.join(rel);
-                if entry.is_dir() {
-                    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-                } else {
-                    if let Some(parent) = out.parent() {
-                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    let mut f = fs::File::create(&out).map_err(|e| e.to_string())?;
-                    std::io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
-                }
-            }
-            Ok(())
-        });
+        let result = crate::marketplace::download_verified(&agent, url, &digest, &zip_path, 300 * 1024 * 1024)
+            .and_then(|_| crate::marketplace::extract_zip(&zip_path, &tools2));
         let _ = fs::remove_file(&zip_path);
         result
     })

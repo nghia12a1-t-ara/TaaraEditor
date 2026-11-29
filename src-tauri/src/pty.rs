@@ -114,6 +114,7 @@ pub fn pty_shells() -> Vec<ShellInfo> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri command parameters
 pub fn pty_spawn(
     app: AppHandle,
     state: tauri::State<'_, Arc<PtyState>>,
@@ -122,9 +123,17 @@ pub fn pty_spawn(
     cwd: Option<String>,
     cols: u16,
     rows: u16,
+    env: Option<std::collections::HashMap<String, Option<String>>>,
 ) -> Result<u32, String> {
     let mut cmd = CommandBuilder::new(&shell);
     cmd.args(&args);
+    // Extension terminals: extra variables (null removes one, like VS Code).
+    for (k, v) in env.unwrap_or_default() {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        }
+    }
     spawn_session(app, state.inner(), cmd, cwd, cols, rows, None).map_err(|e| format!("Cannot start {shell}: {e}"))
 }
 

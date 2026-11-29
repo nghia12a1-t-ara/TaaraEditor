@@ -138,7 +138,7 @@ export function showQuickPick<T>(
 }
 
 /** Single-line input box. Resolves to null when cancelled. */
-export function showInputBox(opts: { prompt: string; value?: string; selectBaseName?: boolean; password?: boolean; validate?: (v: string) => string | null }): Promise<string | null> {
+export function showInputBox(opts: { prompt: string; value?: string; selectBaseName?: boolean; password?: boolean; validate?: (v: string) => string | null; /** Shown until the value is edited. */ initialError?: string }): Promise<string | null> {
   current?.close(null);
   return new Promise((resolve) => {
     const input = h("input", { class: "quickpick-input", value: opts.value ?? "", spellcheck: "false", type: opts.password ? "password" : "text", autocomplete: "off" });
@@ -158,6 +158,10 @@ export function showInputBox(opts: { prompt: string; value?: string; selectBaseN
       return !err;
     };
     input.addEventListener("input", check);
+    if (opts.initialError) {
+      msg.textContent = opts.initialError;
+      msg.classList.add("error");
+    }
     input.addEventListener("keydown", (e) => {
       // Passwords are taken verbatim (spaces are significant).
       if (e.key === "Enter" && check() && input.value.trim()) close(opts.password ? input.value : input.value.trim());

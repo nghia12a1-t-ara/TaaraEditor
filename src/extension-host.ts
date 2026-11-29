@@ -3,8 +3,7 @@
 //   contributes.languages  -> language ids, file associations, language-configuration.json
 //   contributes.grammars   -> TextMate syntax highlighting
 //   contributes.snippets   -> snippet completions
-// Extension JavaScript (activationEvents/main) is not executed yet; that needs
-// a Node.js extension host implementing the `vscode` API (planned).
+// Extension code (`main`) runs in the Node.js extension host: see ext-host.ts.
 import { monaco } from "./monaco-setup";
 import { api, resolvePath, type ExtensionInfo } from "./api";
 import { parseJsonc } from "./jsonc";
@@ -52,7 +51,7 @@ export function manifestSummary(manifest: any): string[] {
   return parts;
 }
 
-/** True when the extension ships JavaScript that Taara cannot run yet. */
+/** True when the extension ships JavaScript (Node.js `main` or web `browser`). */
 export function manifestHasCode(manifest: any): boolean {
   return !!(manifest?.main || manifest?.browser);
 }

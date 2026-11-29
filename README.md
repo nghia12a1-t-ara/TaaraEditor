@@ -186,22 +186,39 @@ Extensions follow VS Code's own format. A `.vsix` is unpacked as is, and `packag
 | `snippets` | ✅ |
 | `iconThemes` (file icon themes: Material Icon Theme, vscode-icons…; SVG or icon fonts, light variants) | ✅ |
 | `productIconThemes` | ⏳ planned |
-| `commands`, `keybindings`, `menus`, `configuration` | ⏳ needs extension host |
-| Extension code (`main` / `activationEvents`) | ⏳ needs extension host |
+| `commands` (Command Palette), `configuration` (defaults, `getConfiguration` / `update`) | ✅ extension host |
+| Extension code (`main`, `activationEvents`) | ✅ extension host (Node.js) |
+| Webviews (views and panels), `keybindings`, `menus`, `viewsContainers` | ⏳ in progress |
+| Web-only extensions (`browser` entry point) | ✗ |
 | VS Code Remote extensions (Remote-SSH, Open Remote - SSH) | ✗ rely on VS Code's remote server architecture; use Taara's built-in Remote SSH instead |
-| Marketplace (Open VSX): search, categories, compatibility check before install, SHA-256 verified download | ✅ |
+| Marketplace (Open VSX): search, categories, platform-specific builds (win32-x64), SHA-256 verified download | ✅ |
 
-### Plan for running extension code
+### Extension host
 
-1. **Extension host process:** bundle a small Node.js runtime as a Tauri *sidecar* and run
-   extensions there. VS Code itself does the same. This keeps the editor process light,
-   and the host starts only when an installed extension needs it.
-2. **`vscode` API shim:** implement the API that embedded extensions use most
-   (`commands`, `window`, `workspace`, `languages.*Provider`, `TextDocument`, `Diagnostic`)
-   and forward it over JSON-RPC: Node host ↔ Rust ↔ Monaco providers.
-3. **Language servers:** many language extensions (for example clangd and cortex-debug's helpers)
-   are thin LSP clients. Supporting `vscode-languageclient` gives the largest win, because Monaco
-   providers map almost 1:1 to LSP requests.
+Extensions with a Node.js entry point (`main`) run in a separate **Node.js process**
+([src-tauri/exthost/](src-tauri/exthost/)), like VS Code's extension host, so a slow or crashing
+extension can't freeze the editor. The host starts only when an enabled extension has code.
+
+- **Node.js:** the `node.exe` on PATH (18 or newer) is used. Without one, Taara offers to download
+  Node.js 22 LTS from nodejs.org (about 30 MB, checked against the release's SHA-256 list) into
+  `%LOCALAPPDATA%\com.taaramcu.editor\tools\`.
+- **Protocol:** JSON lines over stdin/stdout. Extensions' own `console.log` / stdout goes to the
+  **Extension Host** output channel (Developer: Show Extension Host Log).
+- **Activation:** `*`, `onStartupFinished`, `onCommand:`, `onLanguage:`, `workspaceContains:`,
+  `onView:`, `onUri`, plus the implicit events of contributed commands and views.
+- **`vscode` API:** `commands`, `window` (messages as notifications, quick pick, input box with
+  validation, open/save dialogs, status bar items, output channels incl. log channels, progress,
+  `activeTextEditor` / selections / `edit` / `insertSnippet`, `tabGroups`, terminals),
+  `workspace` (folders, `getConfiguration`, text documents and their events, `openTextDocument`,
+  `applyEdit`, `fs`, `findFiles`, content and file system providers), `languages` (diagnostics,
+  `match`), `env` (clipboard, `openExternal`), `extensions`, `ExtensionContext` (`globalState`,
+  `workspaceState`, `secrets`, storage / log URIs, `environmentVariableCollection`) and the value
+  types (`Uri`, `Range`, `Selection`, `WorkspaceEdit`, `EventEmitter`, ...). Members that aren't
+  implemented are reported once in the host log instead of crashing the extension.
+- **Secrets** are encrypted with Windows DPAPI (`secrets.json`, readable only by your Windows
+  account). Extension state lives in `%LOCALAPPDATA%\com.taaramcu.editor\ext-storage\`.
+- Processes started by extensions are in a Windows job object with the host, so they end with it.
+- Remote (ssh://) folders: extensions run locally and don't see the remote folder yet.
 
 ## Roadmap
 
@@ -209,7 +226,7 @@ Extensions follow VS Code's own format. A `.vsix` is unpacked as is, and `packag
 - [x] Declarative VSIX support (themes, grammars, languages, snippets)
 - [x] File icon themes from VSIX
 - [x] Open VSX marketplace (search, install, update)
-- [ ] Node extension host + `vscode` API subset
+- [x] Node extension host + `vscode` API subset (webviews in progress)
 - [x] LSP (clangd) integration
 - [x] Build / flash for STM32 (ported from the Python version)
 - [x] Debugging (ST-LINK GDB server / OpenOCD / any GDB server + GDB/MI)

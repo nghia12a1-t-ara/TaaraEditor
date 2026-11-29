@@ -1,5 +1,6 @@
 mod debug;
 mod extensions;
+mod exthost;
 mod fs_cmds;
 mod git;
 mod index;
@@ -8,9 +9,11 @@ mod marketplace;
 mod pty;
 mod remote;
 mod search;
+mod secrets;
 mod settings;
 mod symbols;
 mod tasks;
+mod win;
 
 /// Paths passed on the command line (e.g. "Open with Taara Editor").
 #[tauri::command]
@@ -101,6 +104,13 @@ pub fn run() {
             pty::pty_kill,
             settings::load_settings,
             settings::save_settings,
+            exthost::node_find,
+            exthost::node_install,
+            exthost::exthost_paths,
+            exthost::open_external,
+            secrets::secret_get,
+            secrets::secret_set,
+            secrets::secret_delete,
             extensions::list_extensions,
             extensions::install_vsix,
             extensions::uninstall_extension,

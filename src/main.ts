@@ -32,6 +32,7 @@ import { buildAndFlash, configureTasks, describeConfig, onBuildStatus, runTask, 
 import { installEolMarkers } from "./eol-markers";
 import { checkForUpdates, initUpdater, onUpdateState, promptInstall, type UpdateState } from "./updater";
 import { showOnboarding } from "./ui/onboarding";
+import { extHostFoldersChanged, extHostThemeChanged, initExtensionHost, onExtHostStatus, restartExtensionHost, showExtensionHostLog, startExtensionHost, stopExtensionHost } from "./ext-host";
 import wordWrapIcon from "./icons/word-wrap.svg?url";
 import showAllIcon from "./icons/show_all_char.svg?url";
 import functionListIcon from "./icons/function-list.svg?url";
@@ -57,6 +58,8 @@ function command(id: string, label: string, key: string | undefined, run: () => 
   commands.set(id, { id, label, key, run });
 }
 const exec = (id: string) => commands.get(id)?.run();
+/** Commands contributed by extensions (run in the extension host). */
+const extCommandIds = new Set<string>();
 const keyOf = (id: string) => commands.get(id)?.key;
 
 /** Run a Monaco editor action on the active editor. */
@@ -70,7 +73,7 @@ function editorAction(id: string) {
 
 const explorer = new Explorer({ openFolder: () => exec("file.openFolder") });
 const searchView = new SearchView();
-const extensionsView = new ExtensionsView({ reload: () => reloadWindow(), pickTheme: () => pickTheme(), pickIconTheme: () => pickIconTheme() });
+const extensionsView = new ExtensionsView({ reload: () => reloadWindow(), codeChanged: () => restartExtensionHost(), pickTheme: () => pickTheme(), pickIconTheme: () => pickIconTheme() });
 const debugActions = {
   start: () => startDebug(),
   stop: () => dbg.stopDebugging(),
@@ -495,6 +498,7 @@ async function openFolder(path?: string, reveal = true) {
   updateTitle();
   renderWelcome();
   statusBar.render();
+  extHostFoldersChanged();
 }
 
 async function closeFolder() {
@@ -507,6 +511,7 @@ async function closeFolder() {
   refreshGit();
   updateTitle();
   statusBar.render();
+  extHostFoldersChanged();
 }
 
 async function openFiles() {
@@ -662,6 +667,7 @@ function setZoom(size: number) {
 async function reloadWindow() {
   if (!(await editors.confirmAll())) return;
   await saveSession();
+  await stopExtensionHost(2000);
   location.reload();
 }
 
@@ -818,6 +824,8 @@ function registerCommands() {
   });
   command("help.welcome", "Help: Welcome Tour", undefined, startOnboarding);
   command("help.checkUpdates", "Help: Check for Updates...", undefined, () => checkForUpdates(true));
+  command("exthost.restart", "Developer: Restart Extension Host", undefined, () => restartExtensionHost());
+  command("exthost.showLog", "Developer: Show Extension Host Log", undefined, () => showExtensionHostLog());
   for (let i = 1; i <= 9; i++) command(`go.tab${i}`, `View: Open Editor ${i}`, `Ctrl+${i}`, () => editors.activateIndex(i === 9 ? editors.docs.length - 1 : i - 1));
 }
 
@@ -1139,6 +1147,30 @@ async function main() {
   createDebugToolbar($("editor-area"), debugActions);
   terminal = new TerminalPanel($("panel"), $("panel-sash"));
   terminal.onDebugCommand = (cmd) => dbg.consoleCommand(cmd);
+  initExtensionHost({
+    statusBar,
+    terminal,
+    registerCommand: (id, label, run) => {
+      extCommandIds.add(id);
+      command(id, label, undefined, run);
+    },
+    unregisterCommand: (id) => {
+      extCommandIds.delete(id);
+      commands.delete(id);
+    },
+    runTaaraCommand: (id) => {
+      if (extCommandIds.has(id) || !commands.has(id)) return false;
+      exec(id);
+      return true;
+    },
+    taaraCommandIds: () => [...commands.keys()].filter((id) => !extCommandIds.has(id)),
+    openFolder: (path) => openFolder(path),
+    reloadWindow: () => reloadWindow(),
+  });
+  onExtHostStatus((s, detail) => {
+    if (s === "crashed" || s === "no-node") console.warn(`[exthost] ${s}: ${detail}`);
+  });
+  onThemeScopes(() => extHostThemeChanged());
   dbg.onDebugConsole((text, kind) => terminal.debugLog(text, kind));
   terminal.listShells().then((s) => (terminalShells = s));
   if (settings.panelVisible) terminal.show(false);
@@ -1192,6 +1224,7 @@ async function main() {
     },
   });
   if (!settings.onboarded && !startup.length) startOnboarding();
+  startExtensionHost();
 
   getCurrentWebview().onDragDropEvent((event) => {
     if (event.payload.type === "drop") openPaths(event.payload.paths);
@@ -1203,6 +1236,7 @@ async function main() {
       return;
     }
     await saveSession();
+    await stopExtensionHost(2000);
   });
 
   // No browser context menu outside inputs (Monaco has its own).

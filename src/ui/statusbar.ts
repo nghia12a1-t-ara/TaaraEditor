@@ -16,12 +16,65 @@ const ENCODINGS: [string, string][] = [
   ["windows-1252", "Western (Windows 1252)"],
 ];
 
+/** A status bar item created by an extension (vscode.window.createStatusBarItem). */
+export interface ExtStatusItem {
+  handle: string;
+  text: string;
+  tooltip: string;
+  alignment: number; // 1 = left, 2 = right
+  priority: number;
+  visible: boolean;
+  backgroundColor?: string;
+  onClick?: () => void;
+}
+
+const CODICONS: Record<string, string> = {
+  check: "✓", error: "⊗", warning: "⚠", info: "ⓘ", sync: "⟳", loading: "⟳", "sync~spin": "⟳", "loading~spin": "⟳", smiley: "☺", bell: "🔔",
+  "cloud-upload": "☁", "cloud-download": "☁", gear: "⚙", "git-branch": "⎇", star: "★", "star-full": "★", circle: "○", "circle-filled": "●",
+  copilot: "✦", sparkle: "✦", comment: "💬", "comment-discussion": "💬", terminal: "▣", play: "▶", debug: "⚑", rocket: "🚀", close: "✕", x: "✕",
+};
+
+/** Replace `$(icon)` codicon references with a close Unicode symbol (Taara has no codicon font). */
+export function renderCodicons(text: string) {
+  return text.replace(/\$\(([a-z0-9-]+(?:~[a-z]+)?)\)/gi, (_, n: string) => CODICONS[n.toLowerCase()] ?? CODICONS[n.toLowerCase().split("~")[0]] ?? "").replace(/^\s+/, "");
+}
+
 export class StatusBar {
   private left = h("div", { class: "status-left" });
   private index: { text: string; title: string; onClick?: () => void } = { text: "", title: "" };
 
   private clangd: { text: string; title: string; onClick?: () => void; cls: string } = { text: "", title: "", cls: "" };
   private problemsClick: () => void = () => {};
+  private extItems = new Map<string, ExtStatusItem>();
+  private messages = new Map<number, string>();
+
+  setExtItem(item: ExtStatusItem) {
+    this.extItems.set(item.handle, item);
+    this.render();
+  }
+
+  removeExtItem(handle: string) {
+    if (this.extItems.delete(handle)) this.render();
+  }
+
+  setMessage(id: number, text: string | null) {
+    if (text === null) this.messages.delete(id);
+    else this.messages.set(id, text);
+    this.render();
+  }
+
+  private extElements(alignment: number) {
+    return [...this.extItems.values()]
+      .filter((i) => i.visible && i.alignment === alignment && i.text)
+      .sort((a, b) => (alignment === 1 ? b.priority - a.priority : a.priority - b.priority))
+      .map((i) => {
+        const el = this.item(renderCodicons(i.text), i.tooltip, i.onClick);
+        el.classList.add("ext-item");
+        if (i.backgroundColor?.includes("error")) el.classList.add("error");
+        else if (i.backgroundColor?.includes("warning")) el.classList.add("warning");
+        return el;
+      });
+  }
 
   setIndexStatus(text: string, title: string, onClick?: () => void) {
     this.index = { text, title, onClick };
@@ -110,10 +163,12 @@ export class StatusBar {
       ...(this.clangd.text ? [Object.assign(this.item(this.clangd.text, this.clangd.title, this.clangd.onClick), { className: `status-item clickable ${this.clangd.cls}` })] : []),
       this.problems(),
       ...(this.build.text ? [Object.assign(this.item(this.build.text, this.build.title, this.build.onClick), { className: `status-item clickable ${this.build.cls}` })] : []),
+      ...this.extElements(1),
+      ...[...this.messages.values()].slice(-1).map((m) => this.item(renderCodicons(m), m)),
       ...(this.update.text ? [Object.assign(this.item(this.update.text, this.update.title, this.update.onClick), { className: `status-item${this.update.onClick ? " clickable" : ""} ${this.update.cls}` })] : []),
     );
     if (!doc) {
-      this.right.replaceChildren();
+      this.right.replaceChildren(...this.extElements(2).reverse());
       this.breadcrumb.replaceChildren();
       return;
     }
@@ -124,6 +179,7 @@ export class StatusBar {
     const opts = doc.model.getOptions();
     const eol = doc.model.getEOL() === "\r\n" ? "CRLF" : "LF";
     this.right.replaceChildren(
+      ...this.extElements(2).reverse(),
       this.item(`Ln ${pos?.lineNumber ?? 1}, Col ${pos?.column ?? 1}${selLen ? ` (${selLen} selected)` : ""}`, "Go to Line (Ctrl+G)", () => {
         ed.focus();
         ed.trigger("statusbar", "editor.action.gotoLine", null);

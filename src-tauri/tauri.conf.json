@@ -39,6 +39,7 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
+    "resources": { "exthost/": "exthost/" },
     "targets": ["nsis"],
     "publisher": "Taara MCU",
     "shortDescription": "Lightweight code editor for embedded developers",
