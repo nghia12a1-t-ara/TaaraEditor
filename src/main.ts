@@ -748,7 +748,7 @@ function registerCommands() {
   command("remote.connect", "Remote-SSH: Connect to Host...", undefined, remoteConnect);
   command("remote.close", "Remote-SSH: Close Remote Connection", undefined, remoteClose);
   command("remote.menu", "Remote-SSH: Show Remote Menu", undefined, remoteMenu);
-  command("file.save", "File: Save", "Ctrl+S", () => editors.save());
+  command("file.save", "File: Save", "Ctrl+S", () => editors.saveActive());
   command("file.saveAs", "File: Save As...", "Ctrl+Shift+S", () => editors.saveAs());
   command("file.saveAll", "File: Save All", "Ctrl+Alt+S", () => editors.saveAll());
   command("file.close", "View: Close Editor", "Ctrl+W", () => editors.close());
@@ -1176,6 +1176,7 @@ async function main() {
   onThemeScopes(() => refreshFileIcons()); // light/dark icon variants
 
   editors.init($("editor-host"), $("tabs"), $("welcome"));
+  editors.startDiskWatch();
   registerCommands();
   registerLanguageFeatures();
   initIndexing();

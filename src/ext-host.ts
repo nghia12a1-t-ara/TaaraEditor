@@ -5,7 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { monaco } from "./monaco-setup";
+import { languageForPath, monaco } from "./monaco-setup";
 import { api, type ExtensionInfo } from "./api";
 import { isRemote } from "./remote";
 import { editors, type Doc, type ExtraTab } from "./editor-manager";
@@ -18,7 +18,7 @@ import { notify, progressNotification } from "./ui/notifications";
 import { showInputBox, showQuickPick } from "./ui/quickpick";
 import { renderCodicons, type StatusBar } from "./ui/statusbar";
 import type { TerminalPanel } from "./ui/terminal-panel";
-import { WebviewFrame } from "./ui/webviews";
+import { WebviewFrame, webviewTheme } from "./ui/webviews";
 import { convertFileSrc } from "@tauri-apps/api/core";
 
 export interface ExtHostDeps {
@@ -378,17 +378,28 @@ async function builtinCommand(id: string, args: any[]): Promise<{ handled: boole
     case "setContext":
       contextKeys.set(String(a0), a1);
       updateContainers();
+      for (const d of diffs.values()) renderDiffToolbar(d);
       return { handled: true };
     case "vscode.open":
     case "vscode.openWith":
       if (typeof a0 === "string" && /^https?:/i.test(a0)) await invoke("open_external", { url: a0 });
       else if (typeof a0 === "string") await openKey(a0, {});
       return { handled: true };
-    case "vscode.diff":
-    case "vscode.changes":
-      // Side-by-side diff of extension documents comes later; show the modified side.
-      if (typeof args[1] === "object" && args[1] && "$uri" in args[1]) await openKey(args[1].$uri, {});
+    case "vscode.diff": {
+      const left = typeof args[0] === "object" && args[0] && "$uri" in args[0] ? (args[0].$uri as string) : null;
+      const right = typeof args[1] === "object" && args[1] && "$uri" in args[1] ? (args[1].$uri as string) : null;
+      if (left && right) await openDiff(left, right, typeof args[2] === "string" ? args[2] : "", (args[3] ?? {}) as { preserveFocus?: boolean });
       return { handled: true };
+    }
+    case "vscode.changes": {
+      // [title, [[resource, original, modified], ...]]: one diff tab per file.
+      const list = Array.isArray(args[1]) ? (args[1] as any[]) : [];
+      for (const entry of list) {
+        const [, orig, mod] = entry ?? [];
+        if (orig?.$uri && mod?.$uri) await openDiff(orig.$uri, mod.$uri, `${typeof args[0] === "string" ? args[0] + ": " : ""}${String(mod.$uri).split(/[\\/]/).pop()}`, {});
+      }
+      return { handled: true };
+    }
     case "vscode.openFolder":
       if (typeof a0 === "string") await deps.openFolder(a0);
       return { handled: true };
@@ -730,6 +741,255 @@ async function revealView(viewId: string) {
   viewSections.get(viewId)?.frame?.focus();
 }
 
+// ------------------------------------------------------------------ text editor decorations
+
+interface DecoType {
+  className: string;
+  whole: boolean;
+  ruler?: string;
+  style: HTMLStyleElement;
+}
+const decoTypes = new Map<string, DecoType>();
+const decoIds = new Map<string, string[]>(); // `${docKey}|${type}` -> decoration ids
+
+function themeColor(v: any): string | undefined {
+  if (!v) return undefined;
+  if (typeof v === "string") return v;
+  if (v.themeColor) return webviewTheme().vars[`--vscode-${String(v.themeColor).replace(/\./g, "-")}`];
+  return undefined;
+}
+
+function decoCss(o: Record<string, any>) {
+  const rules: string[] = [];
+  const add = (prop: string, v: unknown) => v !== undefined && v !== null && v !== "" && rules.push(`${prop}: ${v};`);
+  add("background-color", themeColor(o.backgroundColor));
+  add("color", themeColor(o.color));
+  add("border", o.border);
+  add("border-color", themeColor(o.borderColor));
+  add("border-style", o.borderStyle);
+  add("border-width", o.borderWidth);
+  add("border-radius", o.borderRadius);
+  add("outline", o.outline);
+  add("font-style", o.fontStyle);
+  add("font-weight", o.fontWeight);
+  add("text-decoration", o.textDecoration);
+  add("opacity", o.opacity);
+  add("cursor", o.cursor);
+  return rules.join(" ");
+}
+
+function pseudoCss(sel: string, o: Record<string, any> | undefined) {
+  if (!o?.contentText) return "";
+  const text = JSON.stringify(String(o.contentText));
+  return `${sel} { content: ${text}; ${decoCss(o)} margin: ${o.margin ?? "0 0 0 1em"}; }`;
+}
+
+function createDecorationType(key: string, options: Record<string, any>) {
+  disposeDecorationType(key);
+  const className = `extdeco-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  const light = themeKind() === 1 || themeKind() === 4;
+  const dark = { ...options, ...((light ? options.light : options.dark) ?? {}) };
+  const style = document.createElement("style");
+  style.textContent = [`.monaco-editor .${className} { ${decoCss(dark)} }`, pseudoCss(`.monaco-editor .${className}::after`, dark.after), pseudoCss(`.monaco-editor .${className}::before`, dark.before)].join("\n");
+  document.head.append(style);
+  decoTypes.set(key, { className, whole: !!options.isWholeLine, ruler: themeColor(options.overviewRulerColor), style });
+}
+
+function disposeDecorationType(key: string) {
+  const t = decoTypes.get(key);
+  if (!t) return;
+  t.style.remove();
+  decoTypes.delete(key);
+  for (const [k, ids] of decoIds) {
+    if (!k.endsWith(`|${key}`)) continue;
+    const doc = findDoc(k.slice(0, k.length - key.length - 1));
+    doc?.model.deltaDecorations(ids, []);
+    decoIds.delete(k);
+  }
+}
+
+function setDecorations(docKey: string, typeKey: string, ranges: { range: number[]; hoverMessage?: string }[]) {
+  const doc = findDoc(docKey);
+  const t = decoTypes.get(typeKey);
+  if (!doc || !t) return;
+  const id = `${docKey}|${typeKey}`;
+  decoIds.set(
+    id,
+    doc.model.deltaDecorations(
+      decoIds.get(id) ?? [],
+      ranges.map((r) => ({
+        range: toRange(r.range),
+        options: {
+          isWholeLine: t.whole,
+          className: t.className,
+          hoverMessage: r.hoverMessage ? { value: r.hoverMessage } : undefined,
+          overviewRuler: t.ruler ? { color: t.ruler, position: monaco.editor.OverviewRulerLane.Center } : undefined,
+        },
+      })),
+    ),
+  );
+}
+
+// ------------------------------------------------------------------ diff tabs (vscode.diff)
+
+interface DiffTab {
+  leftKey: string;
+  rightKey: string;
+  tab: ExtraTab;
+  editor: monaco.editor.IStandaloneDiffEditor;
+  original: monaco.editor.ITextModel;
+  modified: monaco.editor.ITextModel;
+  toolbar: HTMLElement;
+  subs: monaco.IDisposable[];
+  syncing: boolean;
+}
+const diffs = new Map<string, DiffTab>();
+let diffSeq = 0;
+
+const isFileKey = (key: string) => /^[a-zA-Z]:[\\/]/.test(key) || key.startsWith("\\\\");
+
+/** Text of a document: open editor, file on disk, or the extension's virtual document. */
+async function documentText(key: string): Promise<{ key: string; text: string; languageId?: string }> {
+  const doc = findDoc(key);
+  if (doc) return { key, text: doc.model.getValue(), languageId: doc.model.getLanguageId() };
+  if (isFileKey(key)) {
+    const f = await api.readTextFile(key).catch(() => null);
+    return { key, text: f?.content ?? "" };
+  }
+  const r = await hostRequest<{ key: string; text: string; languageId: string }>("getDocumentText", { key });
+  return r;
+}
+
+/** Path part of a key, for the file name and language ("_scheme:/c%3A/x/main.c" -> "c:/x/main.c"). */
+function keyPath(key: string) {
+  if (isFileKey(key)) return key;
+  try {
+    return decodeURIComponent(key.replace(/^[A-Za-z_][\w+.-]*:(\/\/[^/]*)?/, ""));
+  } catch {
+    return key;
+  }
+}
+
+async function openDiff(leftKey: string, rightKey: string, title: string, opts: { preserveFocus?: boolean }) {
+  const existing = diffs.get(rightKey);
+  if (existing) {
+    editors.activateExtra(existing.tab);
+    return;
+  }
+  const [left, right] = await Promise.all([documentText(leftKey), documentText(rightKey)]);
+  const path = keyPath(rightKey);
+  const lang = languageForPath(path);
+  const base = path.split(/[\\/]/).pop() ?? "file";
+  const n = ++diffSeq;
+  const original = monaco.editor.createModel(left.text, lang, monaco.Uri.from({ scheme: "taara-diff-original", path: `/${n}/${base}` }));
+  const modified = monaco.editor.createModel(right.text, lang, monaco.Uri.from({ scheme: "taara-diff-modified", path: `/${n}/${base}` }));
+  const toolbar = h("div", { class: "diff-tab-toolbar" });
+  const host = h("div", { class: "diff-tab-editor" });
+  const el = h("div", { class: "diff-tab" }, toolbar, host);
+  const editor = monaco.editor.createDiffEditor(host, {
+    automaticLayout: true,
+    renderSideBySide: true,
+    originalEditable: false,
+    readOnly: false,
+    fontFamily: settings.fontFamily,
+    fontSize: settings.fontSize,
+    minimap: { enabled: false },
+    renderOverviewRuler: true,
+    ignoreTrimWhitespace: false,
+  });
+  editor.setModel({ original, modified });
+  const d: DiffTab = {
+    leftKey,
+    rightKey,
+    editor,
+    original,
+    modified,
+    toolbar,
+    subs: [],
+    syncing: false,
+    tab: {
+      id: `diff:${rightKey}`,
+      title: title || `${base} (diff)`,
+      el,
+      onClose: () => closeDiff(rightKey),
+      // Saving the proposed side = accepting it (VS Code: files.autoSave off).
+      onSave: () => {
+        hostNotify("documents.save", { key: right.key });
+        return true;
+      },
+      onVisibility: (visible) => {
+        syncTabs();
+        if (visible) {
+          editor.layout();
+          renderDiffToolbar(d);
+          if (!opts.preserveFocus) editor.getModifiedEditor().focus();
+        }
+      },
+    },
+  };
+  // Edits of the proposed text go to the extension's document.
+  d.subs.push(
+    modified.onDidChangeContent((e) => {
+      if (d.syncing) return;
+      hostNotify("documents.change", {
+        key: right.key,
+        version: e.versionId,
+        isDirty: true,
+        changes: e.changes.map((c) => ({ range: [c.range.startLineNumber - 1, c.range.startColumn - 1, c.range.endLineNumber - 1, c.range.endColumn - 1], text: c.text })),
+      });
+    }),
+  );
+  diffs.set(rightKey, d);
+  editors.addExtraTab(d.tab, true);
+  renderDiffToolbar(d);
+  syncTabs();
+  // Jump to the first change once the diff is computed.
+  const once = editor.onDidUpdateDiff(() => {
+    once.dispose();
+    const first = editor.getLineChanges()?.[0];
+    if (first) editor.getModifiedEditor().revealLineInCenter(Math.max(1, first.modifiedStartLineNumber));
+  });
+  d.subs.push(once);
+}
+
+function closeDiff(rightKey: string) {
+  const d = diffs.get(rightKey);
+  if (!d) return;
+  diffs.delete(rightKey);
+  d.subs.forEach((s) => s.dispose());
+  d.editor.dispose();
+  d.original.dispose();
+  d.modified.dispose();
+  editors.removeExtraTab(d.tab);
+  syncTabs();
+}
+
+/** Buttons from the extensions' `editor/title` menus whose `when` holds for this diff. */
+function renderDiffToolbar(d: DiffTab) {
+  const scheme = /^([A-Za-z_][\w+.-]*):/.exec(d.rightKey)?.[1] ?? "file";
+  contextKeys.set("resourceScheme", scheme);
+  contextKeys.set("isInDiffEditor", true);
+  contextKeys.set("activeEditor", "workbench.editors.textDiffEditor");
+  const buttons: HTMLElement[] = [];
+  for (const e of codeExtensions()) {
+    const c = e.manifest?.contributes ?? {};
+    const titles = new Map<string, { title: string; icon?: string }>((c.commands ?? []).map((x: any) => [x.command, { title: typeof x.title === "string" ? x.title : (x.title?.value ?? x.command), icon: typeof x.icon === "string" ? x.icon : undefined }]));
+    for (const m of c.menus?.["editor/title"] ?? []) {
+      if (!m?.command || !evalWhen(m.when)) continue;
+      const info = titles.get(m.command);
+      const label = info?.title ?? m.command;
+      const iconText = info?.icon?.startsWith("$(") ? renderCodicons(info.icon) : "";
+      const b = h("button", { class: `diff-tab-button${/accept/i.test(m.command) ? " primary" : ""}`, title: label, text: `${iconText ? iconText + " " : ""}${label}` });
+      b.addEventListener("click", () => runCommandFromUi(m.command, [{ $uri: d.rightKey }]));
+      buttons.push(b);
+    }
+  }
+  d.toolbar.replaceChildren(h("span", { class: "diff-tab-title", text: d.tab.title }), h("span", { class: "spacer" }), ...buttons);
+  contextKeys.delete("resourceScheme");
+  contextKeys.delete("isInDiffEditor");
+  contextKeys.delete("activeEditor");
+}
+
 // ------------------------------------------------------------------ webview panels (editor tabs)
 
 interface Panel {
@@ -834,6 +1094,7 @@ function syncTabs() {
           tabs: [
             ...editors.docs.map((d) => ({ label: d.title, kind: "text", key: keyOf(d), isActive: d === editors.active && !editors.activeExtra, isDirty: editors.isDirty(d), isPinned: false, isPreview: false })),
             ...panelTabs(),
+            ...[...diffs.values()].map((d) => ({ label: d.tab.title, kind: "diff", key: d.rightKey, originalKey: d.leftKey, isActive: editors.activeExtra === d.tab, isDirty: false, isPinned: false, isPreview: false })),
           ],
         },
       ],
@@ -1048,8 +1309,17 @@ Object.assign(handlers, {
     terminals.set(a.id, key);
     return null;
   },
-  async "tabs.close"(a: { tabs: { kind: string; key?: string }[] }) {
+  async "tabs.close"(a: { tabs: { kind: string; key?: string; handle?: string }[] }) {
     for (const t of a.tabs) {
+      if (t.kind === "diff" && t.key) {
+        closeDiff(t.key);
+        continue;
+      }
+      if (t.kind === "webview" && t.handle) {
+        closePanel(t.handle);
+        hostNotify("webviewPanel.closed", { handle: t.handle });
+        continue;
+      }
       const doc = t.key ? findDoc(t.key) : undefined;
       if (doc && !(await editors.close(doc))) return false;
     }
@@ -1126,9 +1396,9 @@ Object.assign(events, {
     else if (a.type === 3) editors.editor.revealRangeAtTop(r);
     else editors.editor.revealRange(r);
   },
-  "decorationType.create": () => {},
-  "decorationType.dispose": () => {},
-  "editor.decorations": () => {},
+  "decorationType.create": (a: { key: string; options: Record<string, any> }) => createDecorationType(a.key, a.options),
+  "decorationType.dispose": (a: { key: string }) => disposeDecorationType(a.key),
+  "editor.decorations": (a: { key: string; type: string; ranges: { range: number[]; hoverMessage?: string }[] }) => setDecorations(a.key, a.type, a.ranges),
   "extension.activated": (a: { id: string; ms: number; reason: string }) => log(`[taara] activated ${a.id} in ${a.ms} ms (${a.reason})`),
   "extension.error": (a: { id: string; message: string }) => {
     const name = codeExtensions().find((e) => e.id.toLowerCase() === a.id)?.displayName ?? a.id;
@@ -1147,7 +1417,13 @@ Object.assign(events, {
     if (key !== undefined) deps.terminal.killTerminal(key);
     terminals.delete(a.id);
   },
-  "virtualDocument.changed": () => {},
+  "virtualDocument.changed": (a: { key: string; text: string }) => {
+    const d = diffs.get(a.key);
+    if (!d || d.modified.getValue() === a.text) return;
+    d.syncing = true;
+    d.modified.setValue(a.text);
+    d.syncing = false;
+  },
   "webviewView.register": (a: { viewId: string }) => {
     registeredViews.add(a.viewId);
     const sec = viewSections.get(a.viewId);
@@ -1237,6 +1513,7 @@ export function initExtensionHost(d: ExtHostDeps) {
   editors.on("cursor", () => syncEditors());
   editors.on("content", () => syncTabs());
   editors.editor.onDidScrollChange(() => syncEditors());
+  editors.onReloaded((doc) => hostNotify("documents.dirty", { key: keyOf(doc), isDirty: false }));
   editors.onSaved((path) => {
     const doc = editors.findByPath(path);
     if (doc) hostNotify("documents.save", { key: keyOf(doc) });
@@ -1247,6 +1524,7 @@ export function initExtensionHost(d: ExtHostDeps) {
   });
   window.addEventListener("focus", () => hostNotify("window.focus", { focused: true }));
   window.addEventListener("blur", () => hostNotify("window.focus", { focused: false }));
+  d.terminal.envProvider = () => (procId === null ? Promise.resolve({}) : hostRequest<Record<string, string>>("terminal.env", { base: {} }));
   d.terminal.onExtensionTerminalExit = (key, code) => {
     for (const [id, k] of terminals) {
       if (k !== key) continue;

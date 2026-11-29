@@ -163,6 +163,20 @@ pub async fn list_files(root: String, max: Option<usize>) -> Result<Vec<String>,
     .map_err(|e| e.to_string())
 }
 
+/// Modification time (ms since the epoch) and size of each file, or null if
+/// it can't be read. Used to notice files changed outside Taara.
+#[tauri::command]
+pub fn stat_files(paths: Vec<String>) -> Vec<Option<(f64, u64)>> {
+    paths
+        .iter()
+        .map(|p| {
+            let m = fs::metadata(p).ok()?;
+            let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64() * 1000.0;
+            Some((mtime, m.len()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -95,7 +95,10 @@ process.stdin.on("end", () => process.exit(0));
 
 function uriFromKey(key) {
   if (key.startsWith("untitled:")) return T.Uri.from({ scheme: "untitled", path: key.slice(9) });
-  if (/^[a-zA-Z][\w+.-]+:\/\//.test(key) && !/^[a-zA-Z]:[\\/]/.test(key)) return T.Uri.parse(key);
+  // File system paths: "c:\x", "\\server\share", "/home/x".
+  if (/^[a-zA-Z]:[\\/]/.test(key) || key.startsWith("\\\\") || key.startsWith("/")) return T.Uri.file(key);
+  // Any other "scheme:..." (ssh://host/x, _claude_vscode_fs_right:/c%3A/x, ...).
+  if (/^[A-Za-z_][\w+.-]*:/.test(key)) return T.Uri.parse(key);
   return T.Uri.file(key);
 }
 

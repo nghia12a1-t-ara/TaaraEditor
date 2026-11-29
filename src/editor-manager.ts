@@ -1,4 +1,5 @@
 // Documents, tabs and the single Monaco editor instance.
+import { invoke } from "@tauri-apps/api/core";
 import { message, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { monaco, languageForPath } from "./monaco-setup";
 import { api, basename, dirname, errorMessage, samePath } from "./api";
@@ -22,6 +23,8 @@ export interface Doc {
   viewState: monaco.editor.ICodeEditorViewState | null;
   encoding: string;
   savedVersion: number;
+  /** mtime:size of the file when it was last read / written by Taara. */
+  diskStamp?: string;
 }
 
 /** A non-text tab in the editor area (extension webview panels). */
@@ -33,6 +36,8 @@ export interface ExtraTab {
   iconUrl?: string;
   /** The user asked to close the tab; the owner calls removeExtraTab(). */
   onClose: () => void;
+  /** Ctrl+S while this tab is active. */
+  onSave?: () => Promise<boolean> | boolean;
   onVisibility?: (visible: boolean) => void;
 }
 
@@ -175,6 +180,7 @@ class EditorManager {
         };
         this.docs.push(doc);
         this.emit("docs");
+        this.updateStamp(doc);
       }
     }
     this.activate(doc);
@@ -286,8 +292,14 @@ class EditorManager {
     if (!doc) return false;
     if (!doc.path) return this.saveAs(doc);
     try {
-      await api.writeTextFile(doc.path, doc.model.getValue(), doc.encoding);
+      this.saving.add(doc);
+      try {
+        await api.writeTextFile(doc.path, doc.model.getValue(), doc.encoding);
+      } finally {
+        this.saving.delete(doc);
+      }
       doc.savedVersion = doc.model.getAlternativeVersionId();
+      await this.updateStamp(doc);
       const saved = doc.path;
       this.savedListeners.forEach((l) => l(saved));
       this.renderTabs();
@@ -297,6 +309,73 @@ class EditorManager {
       await message(`Failed to save ${doc.path}\n\n${errorMessage(e)}`, { title: "Taara Editor", kind: "error" });
       return false;
     }
+  }
+
+  /** Ctrl+S: the active extra tab (e.g. an extension's diff) or the active document. */
+  async saveActive(): Promise<boolean> {
+    if (this.activeExtra?.onSave) return this.activeExtra.onSave();
+    return this.save();
+  }
+
+  // ---------------------------------------------------------------- files changed outside Taara
+
+  private saving = new Set<Doc>();
+
+  private async updateStamp(doc: Doc) {
+    if (!doc.path || doc.path.startsWith("ssh://")) return;
+    const [st] = await invoke<([number, number] | null)[]>("stat_files", { paths: [doc.path] }).catch(() => [null]);
+    doc.diskStamp = st ? `${st[0]}:${st[1]}` : undefined;
+  }
+
+  /**
+   * Reload open files that changed on disk (e.g. edited by a tool or an AI agent) when they
+   * have no unsaved changes, keeping the undo history. Polls file stats, which is cheap.
+   */
+  startDiskWatch(intervalMs = 1500) {
+    window.setInterval(() => this.checkDisk(), intervalMs);
+  }
+
+  private checking = false;
+
+  private async checkDisk() {
+    if (this.checking) return;
+    const docs = this.docs.filter((d) => d.path && !d.path.startsWith("ssh://") && d.diskStamp && !this.saving.has(d));
+    if (!docs.length) return;
+    this.checking = true;
+    try {
+      const stats = await invoke<([number, number] | null)[]>("stat_files", { paths: docs.map((d) => d.path) });
+      for (let i = 0; i < docs.length; i++) {
+        const doc = docs[i];
+        const st = stats[i];
+        if (!st || !this.docs.includes(doc)) continue;
+        const stamp = `${st[0]}:${st[1]}`;
+        if (stamp === doc.diskStamp || this.saving.has(doc)) continue;
+        doc.diskStamp = stamp;
+        if (this.isDirty(doc)) continue; // keep the user's unsaved edits
+        const file = await api.readTextFile(doc.path!).catch(() => null);
+        if (!file || file.content === doc.model.getValue()) continue;
+        const model = doc.model;
+        model.pushStackElement();
+        model.pushEditOperations([], [{ range: model.getFullModelRange(), text: file.content }], () => null);
+        model.pushStackElement();
+        doc.encoding = file.encoding;
+        doc.savedVersion = model.getAlternativeVersionId();
+        this.renderTabs();
+        this.emit("content");
+        this.reloadedListeners.forEach((l) => l(doc));
+      }
+    } catch {
+      /* stat failed; try again next time */
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  private reloadedListeners: ((doc: Doc) => void)[] = [];
+
+  /** A clean document was reloaded because its file changed on disk. */
+  onReloaded(l: (doc: Doc) => void) {
+    this.reloadedListeners.push(l);
   }
 
   async saveAs(doc: Doc | null = this.active): Promise<boolean> {

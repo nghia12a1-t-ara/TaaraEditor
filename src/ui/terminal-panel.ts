@@ -88,6 +88,8 @@ export class TerminalPanel {
   /** Extension output channels (name -> text). */
   private channels = new Map<string, string>();
   private outputChannel = "";
+  /** Extra environment for new local terminals (extensions' environmentVariableCollection). */
+  envProvider: (() => Promise<Record<string, string>>) | null = null;
   /** Extension terminals: called when one exits (session key, exit code). */
   onExtensionTerminalExit: (key: number, code: number | null) => void = () => {};
   private debugOut = h("div", { class: "debug-console-output" });
@@ -542,7 +544,9 @@ export class TerminalPanel {
         term.write(`\x1b[36m * Executing task: ${task.command}\x1b[0m\r\n\r\n`);
         s.ptyId = await invoke<number>("pty_spawn_task", { command: task.command, cwd: task.cwd, cols: term.cols, rows: term.rows });
       } else {
-        s.ptyId = await invoke<number>("pty_spawn", { shell: shell.path, args: shell.args, cwd: s.cwd, cols: term.cols, rows: term.rows, env: extra?.env ?? null });
+        const provided = this.envProvider ? await this.envProvider().catch(() => ({})) : {};
+        const env = { ...provided, ...(extra?.env ?? {}) };
+        s.ptyId = await invoke<number>("pty_spawn", { shell: shell.path, args: shell.args, cwd: s.cwd, cols: term.cols, rows: term.rows, env: Object.keys(env).length ? env : null });
         if (s.pending) {
           invoke("pty_write", { id: s.ptyId, data: s.pending }).catch(() => {});
           s.pending = undefined;

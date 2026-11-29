@@ -189,7 +189,8 @@ Extensions follow VS Code's own format. A `.vsix` is unpacked as is, and `packag
 | `commands` (Command Palette), `configuration` (defaults, `getConfiguration` / `update`) | ✅ extension host |
 | Extension code (`main`, `activationEvents`) | ✅ extension host (Node.js) |
 | Webviews: sidebar views (`viewsContainers` + `views`) and panels as editor tabs; `keybindings` with `when` clauses | ✅ extension host |
-| `menus`, tree views, custom editors, debug adapters, notebooks | ⏳ |
+| `vscode.diff` (diff tabs with `editor/title` buttons such as Accept / Reject), decorations, `environmentVariableCollection` for terminals | ✅ extension host |
+| Other `menus`, tree views, custom editors, debug adapters, notebooks | ⏳ |
 | Web-only extensions (`browser` entry point) | ✗ |
 | VS Code Remote extensions (Remote-SSH, Open Remote - SSH) | ✗ rely on VS Code's remote server architecture; use Taara's built-in Remote SSH instead |
 | Marketplace (Open VSX): search, categories, platform-specific builds (win32-x64), SHA-256 verified download | ✅ |
@@ -227,6 +228,11 @@ extension can't freeze the editor. The host starts only when an enabled extensio
 - Tested with **Claude Code**: its chat runs in the sidebar or in an editor tab, with the active
   file as context, sign-in from `~/.claude`, the folder trust prompt, and its IDE MCP server
   (`claude` in the terminal sees "Taara Editor" via `/ide`).
+- **Proposed edits** (Claude Code and others): `vscode.diff` opens a side-by-side diff tab whose
+  right side can be edited; the extension's `editor/title` buttons (Accept / Reject) appear above
+  it, closing the tab rejects, Ctrl+S saves the proposal.
+- Files changed outside Taara (by `claude`, git, a build...) are reloaded automatically when they
+  have no unsaved changes (undo still works).
 - Remote (ssh://) folders: extensions run locally and don't see the remote folder yet.
 
 ## Roadmap

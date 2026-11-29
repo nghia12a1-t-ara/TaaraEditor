@@ -228,6 +228,20 @@ rpc.handle("start", async () => {
 
 rpc.handle("activate", ({ event }) => activateByEvent(event));
 
+/** Variables extensions set for terminals (environmentVariableCollection), applied to `base`. */
+rpc.handle("terminal.env", ({ base }) => {
+  const env = {};
+  const current = (name) => (name in env ? env[name] : (base || {})[name] ?? process.env[name] ?? "");
+  for (const e of state.extensions.values()) {
+    for (const [name, m] of e.envVars ?? []) {
+      if (m.type === T.EnvironmentVariableMutatorType.Replace) env[name] = m.value;
+      else if (m.type === T.EnvironmentVariableMutatorType.Append) env[name] = current(name) + m.value;
+      else if (m.type === T.EnvironmentVariableMutatorType.Prepend) env[name] = m.value + current(name);
+    }
+  }
+  return env;
+});
+
 rpc.handle("executeCommand", async ({ id, args }) => {
   if (!state.commands.has(id)) await activateByEvent(`onCommand:${id}`);
   const c = state.commands.get(id);

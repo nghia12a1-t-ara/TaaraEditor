@@ -64,6 +64,7 @@ pub fn run() {
             fs_cmds::create_dir,
             fs_cmds::rename_path,
             fs_cmds::list_files,
+            fs_cmds::stat_files,
             search::search_in_files,
             search::replace_in_files,
             index::index_folder,

@@ -1378,4 +1378,12 @@ function createApi(ext) {
   });
 }
 
+rpc.handle("getDocumentText", async ({ key }) => {
+  const doc = core.getDocument(key) ?? core.getDocument(core.keyFromUri(core.uriFromKey(key)));
+  if (doc) return { key: doc.key, text: doc._text, languageId: doc._languageId, version: doc._version };
+  const opened = await openTextDocument(core.uriFromKey(key));
+  const d = core.getDocument(core.keyFromUri(opened.uri));
+  return { key: d.key, text: d._text, languageId: d._languageId, version: d._version };
+});
+
 module.exports = { createApi, addDocument, getConfiguration, mementoFor, findFiles, VSCODE_VERSION, executeCommand, serializeArg, viewProviders, panelSerializers, osHome: os.homedir() };
