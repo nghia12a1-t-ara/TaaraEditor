@@ -838,6 +838,7 @@ function registerCommands() {
     showView("extensions");
     extensionsView.focusSearch();
   });
+  command("view.splitEditor", "View: Split Editor (Move Tab to the Other Group)", "Ctrl+\\", () => editors.splitActive());
   command("view.outline", "View: Toggle Function List", "Ctrl+Alt+O", () => setOutlineVisible(!settings.outlineVisible));
   command("view.toggleSidebar", "View: Toggle Sidebar", "Ctrl+B", () => setSidebarVisible(!settings.sidebarVisible));
   command("view.commandPalette", "Show All Commands", "Ctrl+Shift+P", commandPalette);
@@ -1194,7 +1195,9 @@ async function main() {
   onBuildStatus((text, detail, cls) => statusBar.setBuildStatus(text, detail, cls, () => terminal.showView(cls === "build-failed" ? "problems" : "terminal")));
   buildMenuBar();
   buildToolbar();
-  refreshEolMarkers = installEolMarkers(editors.editor, () => settings.renderWhitespace);
+  const eolRefreshers: (() => void)[] = [];
+  editors.onEachEditor((ed) => eolRefreshers.push(installEolMarkers(ed, () => settings.renderWhitespace)));
+  refreshEolMarkers = () => eolRefreshers.forEach((r) => r());
   buildActivityBar();
   installKeybindings();
 

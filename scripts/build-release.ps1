@@ -22,6 +22,13 @@ if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
 
 if ($Test) { $env:VITE_TAARA_TEST = "1" } else { Remove-Item Env:VITE_TAARA_TEST -ErrorAction SilentlyContinue }
 
-npm run tauri build
+if ($Test) {
+    # Test builds get their own identifier, hence their own settings / extensions
+    # folders (com.taaramcu.editor.test): tests never touch an installed Taara's data.
+    # (npx, not "npm run tauri build -- ...": PowerShell drops the "--")
+    npx tauri build --config src-tauri/tauri.test.conf.json
+} else {
+    npm run tauri build
+}
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Get-ChildItem src-tauri\target\release\bundle\nsis | Format-Table Name, Length

@@ -113,6 +113,7 @@ so only published (non-draft, non-prerelease) releases are offered.
 | Go to Line / Symbol in File / Symbol in Workspace | Ctrl+G / Ctrl+R / Ctrl+T |
 | Go to Definition / Peek / References | F12 or Ctrl+Click / Alt+F12 / Shift+F12 |
 | Toggle Sidebar / Function List | Ctrl+B / Ctrl+Alt+O |
+| Split Editor (move tab to the other group) | Ctrl+\ |
 | Explorer / Search / Extensions | Ctrl+Shift+E / F / X |
 | Word Wrap / Zoom | Alt+Z / Ctrl+= Ctrl+- Ctrl+0 |
 | Color Theme | Ctrl+K Ctrl+T |
@@ -231,10 +232,11 @@ extension can't freeze the editor. The host starts only when an enabled extensio
 - **Proposed edits** (Claude Code and others): `vscode.diff` opens a side-by-side diff tab whose
   right side can be edited; the extension's `editor/title` buttons (Accept / Reject) appear above
   it, closing the tab rejects, Ctrl+S saves the proposal.
-- **Split editor for extension tabs**: drag a webview / diff tab (e.g. the Claude Code chat) to
-  the right half of the editor to open it beside the code (or right-click the tab → Move to Right
-  Group); drag it back to merge. Panels opened with `ViewColumn.Beside` go to the right group.
-  Webviews are never reloaded when they move. Text files stay in the main group for now.
+- **Split editor**: drag any tab (a file, or a webview / diff tab such as the Claude Code chat)
+  to the right half of the editor, press **Ctrl+\**, or right-click the tab → Move to Right Group;
+  drag it back (or Ctrl+\ again) to merge. The right group has its own editor, the status bar and
+  commands follow the group you click into, and extensions see both as visible editors. Panels
+  opened with `ViewColumn.Beside` go to the right group. Webviews are never reloaded when they move.
 - View containers of one extension that share a title and icon (Claude Code's chat and sessions,
   which VS Code splits between its two sidebars) get one activity bar entry with collapsible
   sections.

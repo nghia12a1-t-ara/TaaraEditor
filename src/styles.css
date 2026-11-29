@@ -2622,3 +2622,13 @@ kbd {
   width: 12px;
   text-align: center;
 }
+
+.right-editor-host {
+  position: absolute;
+  inset: 0;
+}
+
+/* With two groups, the focused one's active tab is underlined. */
+.editor-group.focused-group .tab.active {
+  box-shadow: inset 0 1px 0 var(--focus);
+}

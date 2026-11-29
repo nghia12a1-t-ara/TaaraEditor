@@ -593,12 +593,14 @@ export async function consoleCommand(cmd: string) {
 export function initDebugEditor() {
   editors.updateOptions({ glyphMargin: true });
   // Click in the glyph margin (or line numbers) toggles a breakpoint.
-  editors.editor.onMouseDown((e) => {
-    const t = e.target.type;
-    if ((t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN || t === monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS) && e.target.position) {
-      toggleBreakpoint(editors.active?.model, e.target.position.lineNumber);
-    }
-  });
+  editors.onEachEditor((ed) =>
+    ed.onMouseDown((e) => {
+      const t = e.target.type;
+      if ((t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN || t === monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS) && e.target.position) {
+        toggleBreakpoint(ed.getModel() ?? undefined, e.target.position.lineNumber);
+      }
+    }),
+  );
   // Persist moved breakpoints when the file is saved.
   editors.onSaved((path) => {
     const doc = editors.findByPath(path);

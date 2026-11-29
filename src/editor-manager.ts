@@ -1,4 +1,5 @@
-// Documents, tabs and the single Monaco editor instance.
+// Documents, tabs and the editors: the main group's Monaco editor, and a second one
+// for documents moved to the right group (split editor).
 import { invoke } from "@tauri-apps/api/core";
 import { message, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { monaco, languageForPath } from "./monaco-setup";
@@ -25,6 +26,8 @@ export interface Doc {
   savedVersion: number;
   /** mtime:size of the file when it was last read / written by Taara. */
   diskStamp?: string;
+  /** Editor group: 1 = main (left, default), 2 = right. */
+  group?: 1 | 2;
 }
 
 /** A non-text tab in the editor area (extension webview panels). */
@@ -53,9 +56,33 @@ export interface RevealOptions {
 type Listener = () => void;
 
 class EditorManager {
-  editor!: monaco.editor.IStandaloneCodeEditor;
+  /** Editor of the main group. */
+  mainEditor!: monaco.editor.IStandaloneCodeEditor;
+  /** Editor of the right group (created on first use). */
+  rightEditor: monaco.editor.IStandaloneCodeEditor | null = null;
+  private rightHost: HTMLElement | null = null;
   docs: Doc[] = [];
-  active: Doc | null = null;
+  /** Document shown by the main / right group's editor. */
+  mainDoc: Doc | null = null;
+  rightDoc: Doc | null = null;
+  private extraOptions: monaco.editor.IEditorOptions & monaco.editor.IGlobalEditorOptions = {};
+  private editorCreated: ((ed: monaco.editor.IStandaloneCodeEditor) => void)[] = [];
+  private draggingDoc: Doc | null = null;
+
+  /** True when the right group currently shows a text document. */
+  private get rightShowsDoc() {
+    return !!this.rightDoc && !this.activeRight && !!this.rightEditor;
+  }
+
+  /** The editor of the group the user works in. */
+  get editor(): monaco.editor.IStandaloneCodeEditor {
+    return this.activeGroup === 2 && this.rightShowsDoc ? this.rightEditor! : this.mainEditor;
+  }
+
+  /** The active document (of the group the user works in). */
+  get active(): Doc | null {
+    return this.activeGroup === 2 && this.rightShowsDoc ? this.rightDoc : this.mainDoc;
+  }
   extraTabs: ExtraTab[] = [];
   /** The extra tab shown instead of the text editor in the main group, if any. */
   activeExtra: ExtraTab | null = null;
@@ -98,7 +125,26 @@ class EditorManager {
     this.dropEl = $("group-drop");
     this.groupsEl = $("editor-groups");
     this.initGroups();
-    this.editor = monaco.editor.create(host, {
+    this.mainEditor = monaco.editor.create(host, this.editorOptions());
+    this.wireEditor(this.mainEditor, 1);
+
+    // Open other files from "Go to Definition" / peek results.
+    monaco.editor.registerEditorOpener({
+      openCodeEditor: (_source, resource, selectionOrPosition) => {
+        const doc = this.docs.find((d) => d.uri.toString() === resource.toString());
+        const path = doc?.path ?? (resource.scheme === "file" ? resource.fsPath : resource.scheme === "ssh" ? remotePath(resource.authority, resource.path) : null);
+        if (!path) return false;
+        const pos = selectionOrPosition as any;
+        this.open(path, pos ? { line: pos.startLineNumber ?? pos.lineNumber, column: pos.startColumn ?? pos.column } : {});
+        return true;
+      },
+    });
+    this.updateVisibility();
+    onIconThemeChange(() => this.renderTabs());
+  }
+
+  private editorOptions(): monaco.editor.IStandaloneEditorConstructionOptions {
+    return {
       model: null,
       automaticLayout: true,
       fontFamily: settings.fontFamily,
@@ -117,28 +163,44 @@ class EditorManager {
       unicodeHighlight: { ambiguousCharacters: false },
       tabSize: settings.tabSize,
       insertSpaces: settings.insertSpaces,
-    });
-    this.editor.onDidChangeModelContent(() => {
+      ...this.extraOptions,
+    };
+  }
+
+  private wireEditor(ed: monaco.editor.IStandaloneCodeEditor, group: 1 | 2) {
+    ed.onDidChangeModelContent(() => {
       this.renderTabs();
       this.emit("content");
     });
-    this.editor.onDidChangeModelLanguage(() => this.emit("active"));
-    this.editor.onDidChangeCursorPosition(() => this.emit("cursor"));
-    this.editor.onDidChangeCursorSelection(() => this.emit("cursor"));
-
-    // Open other files from "Go to Definition" / peek results.
-    monaco.editor.registerEditorOpener({
-      openCodeEditor: (_source, resource, selectionOrPosition) => {
-        const doc = this.docs.find((d) => d.uri.toString() === resource.toString());
-        const path = doc?.path ?? (resource.scheme === "file" ? resource.fsPath : resource.scheme === "ssh" ? remotePath(resource.authority, resource.path) : null);
-        if (!path) return false;
-        const pos = selectionOrPosition as any;
-        this.open(path, pos ? { line: pos.startLineNumber ?? pos.lineNumber, column: pos.startColumn ?? pos.column } : {});
-        return true;
-      },
+    ed.onDidChangeModelLanguage(() => this.emit("active"));
+    ed.onDidChangeCursorPosition(() => this.emit("cursor"));
+    ed.onDidChangeCursorSelection(() => this.emit("cursor"));
+    // Clicking into a group's editor makes it the active group.
+    ed.onDidFocusEditorText(() => {
+      if (this.activeGroup === group) return;
+      this.activeGroup = group;
+      this.renderTabs();
+      this.emit("active");
+      this.emit("cursor");
     });
-    this.updateVisibility();
-    onIconThemeChange(() => this.renderTabs());
+    this.editorCreated.forEach((cb) => cb(ed));
+  }
+
+  /** Run `cb` for every text editor, now and when the right group's editor is created. */
+  onEachEditor(cb: (ed: monaco.editor.IStandaloneCodeEditor) => void) {
+    this.editorCreated.push(cb);
+    cb(this.mainEditor);
+    if (this.rightEditor) cb(this.rightEditor);
+  }
+
+  private ensureRightEditor() {
+    if (!this.rightEditor) {
+      this.rightHost = h("div", { class: "right-editor-host" });
+      this.rightBody.append(this.rightHost);
+      this.rightEditor = monaco.editor.create(this.rightHost, this.editorOptions());
+      this.wireEditor(this.rightEditor, 2);
+    }
+    return this.rightEditor;
   }
 
   private savedListeners: ((path: string) => void)[] = [];
@@ -202,6 +264,7 @@ class EditorManager {
           viewState: null,
           encoding: file.encoding,
           savedVersion: model.getAlternativeVersionId(),
+          group: this.activeGroup === 2 && !this.activeRight ? 2 : 1,
         };
         this.docs.push(doc);
         this.emit("docs");
@@ -224,7 +287,7 @@ class EditorManager {
     const n = ++this.untitled;
     const uri = monaco.Uri.from({ scheme: "untitled", path: `Untitled-${n}` });
     const model = monaco.editor.createModel("", language, uri);
-    const doc: Doc = { uri, path: null, title: `Untitled-${n}`, model, viewState: null, encoding: "utf-8", savedVersion: model.getAlternativeVersionId() };
+    const doc: Doc = { uri, path: null, title: `Untitled-${n}`, model, viewState: null, encoding: "utf-8", savedVersion: model.getAlternativeVersionId(), group: this.activeGroup === 2 && !this.activeRight ? 2 : 1 };
     this.docs.push(doc);
     this.emit("docs");
     this.activate(doc);
@@ -233,31 +296,120 @@ class EditorManager {
   }
 
   activate(doc: Doc) {
-    if (this.active === doc && !this.activeExtra) return;
+    if (doc.group === 2) return this.activateRightDoc(doc);
+    const groupChanged = this.activeGroup !== 1;
+    this.activeGroup = 1;
+    if (this.mainDoc === doc && !this.activeExtra) {
+      if (groupChanged) {
+        this.renderTabs();
+        this.emit("active");
+        this.emit("cursor");
+      }
+      return;
+    }
     if (this.activeExtra) {
       const prev = this.activeExtra;
       this.activeExtra = null;
       prev.onVisibility?.(false);
     }
-    if (this.active && this.active !== doc) this.active.viewState = this.editor.saveViewState();
-    this.active = doc;
-    this.editor.setModel(doc.model);
-    if (doc.viewState) this.editor.restoreViewState(doc.viewState);
+    if (this.mainDoc && this.mainDoc !== doc) this.mainDoc.viewState = this.mainEditor.saveViewState();
+    this.mainDoc = doc;
+    this.mainEditor.setModel(doc.model);
+    if (doc.viewState) this.mainEditor.restoreViewState(doc.viewState);
     this.updateVisibility();
     this.renderTabs();
     this.emit("active");
     this.emit("cursor");
   }
 
+  private activateRightDoc(doc: Doc) {
+    const ed = this.ensureRightEditor();
+    const groupChanged = this.activeGroup !== 2;
+    this.activeGroup = 2;
+    if (this.rightDoc === doc && !this.activeRight) {
+      if (groupChanged) {
+        this.renderTabs();
+        this.emit("active");
+        this.emit("cursor");
+      }
+      return;
+    }
+    if (this.activeRight) {
+      const prev = this.activeRight;
+      this.activeRight = null;
+      prev.onVisibility?.(false);
+    }
+    if (this.rightDoc && this.rightDoc !== doc) this.rightDoc.viewState = ed.saveViewState();
+    this.rightDoc = doc;
+    ed.setModel(doc.model);
+    if (doc.viewState) ed.restoreViewState(doc.viewState);
+    this.updateVisibility();
+    this.renderTabs();
+    this.emit("active");
+    this.emit("cursor");
+  }
+
+  private groupDocs(group: 1 | 2) {
+    return this.docs.filter((d) => (d.group ?? 1) === group);
+  }
+
+  /** The editor currently showing `doc`, if any. */
+  private editorShowing(doc: Doc) {
+    if (doc.group === 2) return this.rightDoc === doc && this.rightShowsDoc ? this.rightEditor : null;
+    return this.mainDoc === doc && !this.activeExtra ? this.mainEditor : null;
+  }
+
   activateIndex(i: number) {
-    const doc = this.docs[i];
+    const doc = this.groupDocs(this.activeGroup)[i];
     if (doc) this.activate(doc);
   }
 
   cycle(delta: number) {
-    if (!this.active || this.docs.length < 2) return;
-    const i = this.docs.indexOf(this.active);
-    this.activate(this.docs[(i + delta + this.docs.length) % this.docs.length]);
+    const docs = this.groupDocs(this.activeGroup);
+    if (!this.active || docs.length < 2) return;
+    const i = docs.indexOf(this.active);
+    this.activate(docs[(i + delta + docs.length) % docs.length]);
+  }
+
+  /** Move a document to the other editor group (Ctrl+\, drag to the right half, tab menu). */
+  moveDoc(doc: Doc, group: 1 | 2) {
+    if ((doc.group ?? 1) === group) return;
+    if ((doc.group ?? 1) === 2) {
+      if (this.rightDoc === doc) {
+        if (this.rightEditor) doc.viewState = this.rightEditor.saveViewState();
+        this.rightDoc = null;
+        const next = this.docs.filter((d) => d !== doc && d.group === 2).pop();
+        if (next) {
+          this.rightDoc = next;
+          this.rightEditor?.setModel(next.model);
+          if (next.viewState) this.rightEditor?.restoreViewState(next.viewState);
+        } else this.rightEditor?.setModel(null);
+      }
+    } else if (this.mainDoc === doc) {
+      doc.viewState = this.mainEditor.saveViewState();
+      this.mainDoc = null;
+      const next = this.docs.filter((d) => d !== doc && d.group !== 2).pop();
+      if (next) {
+        this.mainDoc = next;
+        this.mainEditor.setModel(next.model);
+        if (next.viewState) this.mainEditor.restoreViewState(next.viewState);
+      } else this.mainEditor.setModel(null);
+    }
+    doc.group = group;
+    this.activate(doc);
+    this.updateVisibility();
+    this.renderTabs();
+    this.emit("docs");
+    this.editor.focus();
+  }
+
+  /** Ctrl+\: move the active tab (document or extension tab) to the other group. */
+  splitActive() {
+    if (this.activeGroup === 1) {
+      if (this.activeExtra) this.moveExtraTab(this.activeExtra, 2);
+      else if (this.mainDoc) this.moveDoc(this.mainDoc, 2);
+    } else if (this.activeRight) this.moveExtraTab(this.activeRight, 1);
+    else if (this.rightDoc) this.moveDoc(this.rightDoc, 1);
   }
 
   /** Ask to save a dirty doc. Returns false if the user cancelled. */
@@ -275,14 +427,30 @@ class EditorManager {
   async close(doc: Doc | null = this.active): Promise<boolean> {
     if (!doc) return true;
     if (!(await this.confirmSave(doc))) return false;
-    const i = this.docs.indexOf(doc);
-    this.docs.splice(i, 1);
-    if (this.active === doc) {
-      this.active = null;
-      const next = this.docs[Math.min(i, this.docs.length - 1)];
+    const i = this.groupDocs(doc.group ?? 1).indexOf(doc);
+    this.docs.splice(this.docs.indexOf(doc), 1);
+    if (doc.group === 2) {
+      if (this.rightDoc === doc) {
+        this.rightDoc = null;
+        const rest = this.groupDocs(2);
+        const next = rest[Math.min(i, rest.length - 1)];
+        if (next) this.activateRightDoc(next);
+        else {
+          this.rightEditor?.setModel(null);
+          const extras = this.rightExtras();
+          if (extras.length && !this.activeRight) this.activateExtra(extras[extras.length - 1]);
+          else if (!extras.length) this.activeGroup = 1;
+          this.updateVisibility();
+          this.emit("active");
+        }
+      }
+    } else if (this.mainDoc === doc) {
+      this.mainDoc = null;
+      const rest = this.groupDocs(1);
+      const next = rest[Math.min(i, rest.length - 1)];
       if (next) this.activate(next);
       else {
-        this.editor.setModel(null);
+        this.mainEditor.setModel(null);
         this.updateVisibility();
         const leftExtras = this.extraTabs.filter((t) => t.group !== 2);
         if (leftExtras.length && !this.activeExtra) this.activateExtra(leftExtras[leftExtras.length - 1]);
@@ -339,7 +507,8 @@ class EditorManager {
 
   /** Ctrl+S: the active extra tab (e.g. an extension's diff) or the active document. */
   async saveActive(): Promise<boolean> {
-    if (this.activeExtra?.onSave) return this.activeExtra.onSave();
+    const extra = this.activeGroup === 2 ? this.activeRight : this.activeExtra;
+    if (extra?.onSave) return extra.onSave();
     return this.save();
   }
 
@@ -419,12 +588,12 @@ class EditorManager {
     monaco.editor.getModel(uri)?.dispose();
     const model = monaco.editor.createModel(doc.model.getValue(), languageForPath(target), uri);
     const old = doc.model;
-    const wasActive = this.active === doc;
-    const view = wasActive ? this.editor.saveViewState() : doc.viewState;
+    const ed = this.editorShowing(doc);
+    const view = ed ? ed.saveViewState() : doc.viewState;
     Object.assign(doc, { uri, path: target, title: basename(target), model, viewState: view });
-    if (wasActive) {
-      this.editor.setModel(model);
-      if (view) this.editor.restoreViewState(view);
+    if (ed) {
+      ed.setModel(model);
+      if (view) ed.restoreViewState(view);
     }
     old.dispose();
     doc.savedVersion = -1;
@@ -450,12 +619,13 @@ class EditorManager {
         const model = monaco.editor.createModel(d.model.getValue(), languageForPath(target), uri);
         const dirty = this.isDirty(d);
         const old = d.model;
-        const view = this.active === d ? this.editor.saveViewState() : d.viewState;
+        const ed = this.editorShowing(d);
+        const view = ed ? ed.saveViewState() : d.viewState;
         Object.assign(d, { uri, path: target, title: basename(target), model, viewState: view });
         d.savedVersion = dirty ? -1 : model.getAlternativeVersionId();
-        if (this.active === d) {
-          this.editor.setModel(model);
-          if (view) this.editor.restoreViewState(view);
+        if (ed) {
+          ed.setModel(model);
+          if (view) ed.restoreViewState(view);
         }
         old.dispose();
       }
@@ -476,20 +646,24 @@ class EditorManager {
   }
 
   updateOptions(opts: monaco.editor.IEditorOptions & monaco.editor.IGlobalEditorOptions) {
-    this.editor.updateOptions(opts);
+    this.extraOptions = { ...this.extraOptions, ...opts };
+    this.mainEditor.updateOptions(opts);
+    this.rightEditor?.updateOptions(opts);
   }
 
   private updateVisibility() {
     const extra = this.activeExtra;
-    const empty = !this.active && !extra;
-    const text = !!this.active && !extra;
+    const empty = !this.mainDoc && !extra;
+    const text = !!this.mainDoc && !extra;
+    const right = this.rightExtras().length > 0 || this.groupDocs(2).length > 0;
     this.hostEl.style.display = text ? "" : "none";
-    this.tabsEl.style.display = empty && !this.rightExtras().length ? "none" : "";
+    this.tabsEl.style.display = empty && !right ? "none" : "";
     this.welcomeEl.style.display = empty ? "" : "none";
     document.getElementById("breadcrumb")!.style.display = text ? "" : "none";
-    const right = this.rightExtras().length > 0;
     this.rightGroup.style.display = right ? "" : "none";
     this.groupSash.style.display = right ? "" : "none";
+    if (this.rightHost) this.rightHost.style.display = this.rightShowsDoc ? "" : "none";
+    if (!right && this.activeGroup === 2) this.activeGroup = 1;
     this.positionExtras();
   }
 
@@ -564,23 +738,30 @@ class EditorManager {
       Object.assign(this.dropEl.style, { display: "block", left: `${r.left - base.left}px`, width: `${r.width}px` });
     };
     this.groupsEl.addEventListener("dragover", (e) => {
-      if (!this.dragging) return;
+      const from = this.dragging?.group ?? this.draggingDoc?.group;
+      if (!this.dragging && !this.draggingDoc) return;
       e.preventDefault();
       const g = target(e.clientX);
-      showDrop(g === (this.dragging.group ?? 1) ? null : g);
+      showDrop(g === (from ?? 1) ? null : g);
     });
     this.groupsEl.addEventListener("dragleave", (e) => {
       if (!this.groupsEl.contains(e.relatedTarget as Node)) showDrop(null);
     });
     this.groupsEl.addEventListener("drop", (e) => {
       const t = this.dragging;
+      const doc = this.draggingDoc;
       showDrop(null);
-      if (!t) return;
-      e.preventDefault();
-      this.moveExtraTab(t, target(e.clientX));
+      if (t) {
+        e.preventDefault();
+        this.moveExtraTab(t, target(e.clientX));
+      } else if (doc) {
+        e.preventDefault();
+        this.moveDoc(doc, target(e.clientX));
+      }
     });
     window.addEventListener("dragend", () => {
       this.dragging = null;
+      this.draggingDoc = null;
       showDrop(null);
       this.layer.style.pointerEvents = "";
       this.extraTabs.forEach((x) => (x.el.style.pointerEvents = ""));
@@ -596,16 +777,16 @@ class EditorManager {
     if (wasLeftActive) {
       this.activeExtra = null;
       const other = this.extraTabs.filter((x) => x !== t && x.group !== 2).pop();
-      if (!this.active && other) this.activeExtra = other;
-      else if (this.active) {
-        this.editor.setModel(this.active.model);
-        if (this.active.viewState) this.editor.restoreViewState(this.active.viewState);
+      if (!this.mainDoc && other) this.activeExtra = other;
+      else if (this.mainDoc) {
+        this.mainEditor.setModel(this.mainDoc.model);
+        if (this.mainDoc.viewState) this.mainEditor.restoreViewState(this.mainDoc.viewState);
       }
     }
     if (wasRightActive) this.activeRight = this.rightExtras().filter((x) => x !== t).pop() ?? null;
     if (group === 2) this.activeRight = t;
     else {
-      if (!this.activeExtra && this.active) this.active.viewState = this.editor.saveViewState();
+      if (!this.activeExtra && this.mainDoc) this.mainDoc.viewState = this.mainEditor.saveViewState();
       this.activeExtra = t;
     }
     this.activeGroup = group;
@@ -647,7 +828,7 @@ class EditorManager {
     }
     if (this.activeExtra === t) return;
     const prev = this.activeExtra;
-    if (!prev && this.active) this.active.viewState = this.editor.saveViewState();
+    if (!prev && this.mainDoc) this.mainDoc.viewState = this.mainEditor.saveViewState();
     this.activeExtra = t;
     this.updateVisibility();
     this.renderTabs();
@@ -662,18 +843,19 @@ class EditorManager {
     this.extraTabs.splice(i, 1);
     t.el.remove();
     if (this.activeRight === t) {
-      this.activeRight = this.rightExtras().pop() ?? null;
+      // The right group shows its document again, or another extension tab.
+      this.activeRight = this.rightDoc ? null : (this.rightExtras().pop() ?? null);
       this.activeRight?.onVisibility?.(true);
-      if (!this.activeRight) this.activeGroup = 1;
+      if (!this.activeRight && !this.rightDoc) this.activeGroup = 1;
     }
     if (this.activeExtra === t) {
       this.activeExtra = null;
       const others = this.extraTabs.filter((x) => x.group !== 2);
       const other = others[Math.min(i, others.length - 1)];
-      if (!this.active && other) this.activateExtra(other);
-      else if (this.active) {
-        this.editor.setModel(this.active.model);
-        if (this.active.viewState) this.editor.restoreViewState(this.active.viewState);
+      if (!this.mainDoc && other) this.activateExtra(other);
+      else if (this.mainDoc) {
+        this.mainEditor.setModel(this.mainDoc.model);
+        if (this.mainDoc.viewState) this.mainEditor.restoreViewState(this.mainDoc.viewState);
       }
     }
     this.updateVisibility();
@@ -741,68 +923,86 @@ class EditorManager {
     const counts = new Map<string, number>();
     this.docs.forEach((d) => counts.set(d.title, (counts.get(d.title) ?? 0) + 1));
     this.tabsEl.replaceChildren(
-      ...this.docs.map((doc, i) => {
-        const dirty = this.isDirty(doc);
-        const tab = h(
-          "div",
-          {
-            class: `tab${doc === this.active && !this.activeExtra ? " active" : ""}${dirty ? " dirty" : ""}`,
-            title: doc.path ?? doc.title,
-            draggable: "true",
-          },
-          fileIcon(doc.title),
-          h("span", { class: "tab-label", text: doc.title }),
-          (counts.get(doc.title) ?? 0) > 1 && doc.path ? h("span", { class: "tab-desc", text: basename(dirname(doc.path)) }) : null,
-          h(
-            "span",
-            {
-              class: "tab-close",
-              title: "Close (Ctrl+W)",
-              onclick: (e: Event) => {
-                e.stopPropagation();
-                this.close(doc);
-              },
-            },
-            icon("close"),
-          ),
-        );
-        tab.addEventListener("mousedown", (e) => {
-          if (e.button === 0) this.activate(doc);
-        });
-        tab.addEventListener("auxclick", (e) => {
-          if (e.button === 1) this.close(doc);
-        });
-        tab.addEventListener("contextmenu", (e) => {
-          e.preventDefault();
-          showMenu(
-            [
-              { label: "Close", shortcut: "Ctrl+W", action: () => this.close(doc) },
-              { label: "Close Others", action: () => this.closeOthers(doc) },
-              { label: "Close All", action: () => this.closeAll() },
-              "-",
-              { label: "Copy Path", disabled: !doc.path, action: () => navigator.clipboard.writeText(doc.path!) },
-            ],
-            e.clientX,
-            e.clientY,
-          );
-        });
-        // Drag to reorder.
-        tab.addEventListener("dragstart", (e) => e.dataTransfer?.setData("text/x-taara-tab", String(i)));
-        tab.addEventListener("dragover", (e) => e.preventDefault());
-        tab.addEventListener("drop", (e) => {
-          const from = Number(e.dataTransfer?.getData("text/x-taara-tab"));
-          if (Number.isNaN(from) || from === i) return;
-          e.preventDefault();
-          const [moved] = this.docs.splice(from, 1);
-          this.docs.splice(i, 0, moved);
-          this.renderTabs();
-        });
-        return tab;
-      }),
+      ...this.groupDocs(1).map((doc) => this.docTabEl(doc, counts)),
       ...this.extraTabs.filter((t) => t.group !== 2).map((t) => this.extraTabEl(t)),
     );
     this.tabsEl.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    this.rightTabsEl.replaceChildren(...this.rightExtras().map((t) => this.extraTabEl(t)));
+    this.rightTabsEl.replaceChildren(...this.groupDocs(2).map((doc) => this.docTabEl(doc, counts)), ...this.rightExtras().map((t) => this.extraTabEl(t)));
+    this.rightTabsEl.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    this.tabsEl.parentElement?.classList.toggle("focused-group", this.activeGroup === 1 && this.rightGroup.style.display !== "none");
+    this.rightGroup.classList.toggle("focused-group", this.activeGroup === 2);
+  }
+
+  private docTabEl(doc: Doc, counts: Map<string, number>) {
+    const dirty = this.isDirty(doc);
+    const shown = doc.group === 2 ? this.rightDoc === doc && !this.activeRight : this.mainDoc === doc && !this.activeExtra;
+    const tab = h(
+      "div",
+      {
+        class: `tab${shown ? " active" : ""}${dirty ? " dirty" : ""}`,
+        title: doc.path ?? doc.title,
+        draggable: "true",
+      },
+      fileIcon(doc.title),
+      h("span", { class: "tab-label", text: doc.title }),
+      (counts.get(doc.title) ?? 0) > 1 && doc.path ? h("span", { class: "tab-desc", text: basename(dirname(doc.path)) }) : null,
+      h(
+        "span",
+        {
+          class: "tab-close",
+          title: "Close (Ctrl+W)",
+          onclick: (e: Event) => {
+            e.stopPropagation();
+            this.close(doc);
+          },
+        },
+        icon("close"),
+      ),
+    );
+    tab.addEventListener("mousedown", (e) => {
+      if (e.button === 0) this.activate(doc);
+    });
+    tab.addEventListener("auxclick", (e) => {
+      if (e.button === 1) this.close(doc);
+    });
+    tab.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      showMenu(
+        [
+          { label: "Close", shortcut: "Ctrl+W", action: () => this.close(doc) },
+          { label: "Close Others", action: () => this.closeOthers(doc) },
+          { label: "Close All", action: () => this.closeAll() },
+          "-",
+          doc.group === 2
+            ? { label: "Move to Main Group", shortcut: "Ctrl+\\", action: () => this.moveDoc(doc, 1) }
+            : { label: "Move to Right Group (Split)", shortcut: "Ctrl+\\", action: () => this.moveDoc(doc, 2) },
+          "-",
+          { label: "Copy Path", disabled: !doc.path, action: () => navigator.clipboard.writeText(doc.path!) },
+        ],
+        e.clientX,
+        e.clientY,
+      );
+    });
+    // Drag to reorder, or to the other group.
+    tab.addEventListener("dragstart", (e) => {
+      this.draggingDoc = doc;
+      e.dataTransfer?.setData("text/x-taara-tab", String(this.docs.indexOf(doc)));
+      this.extraTabs.forEach((x) => (x.el.style.pointerEvents = "none"));
+    });
+    tab.addEventListener("dragover", (e) => e.preventDefault());
+    tab.addEventListener("drop", (e) => {
+      const raw = e.dataTransfer?.getData("text/x-taara-tab");
+      const from = raw ? Number(raw) : NaN;
+      const to = this.docs.indexOf(doc);
+      if (Number.isNaN(from) || from === to || this.docs[from]?.group !== doc.group) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const [moved] = this.docs.splice(from, 1);
+      this.docs.splice(to, 0, moved);
+      this.draggingDoc = null;
+      this.renderTabs();
+    });
+    return tab;
   }
 }
 

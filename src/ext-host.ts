@@ -1112,12 +1112,21 @@ function syncAllDocuments() {
 let editorTimer: number | undefined;
 
 function editorState() {
-  const doc = editors.active;
-  if (!doc) return { active: null, editors: [] };
-  const ed = editors.editor;
-  const selections = (ed.getSelections() ?? []).map((s) => [s.selectionStartLineNumber - 1, s.selectionStartColumn - 1, s.positionLineNumber - 1, s.positionColumn - 1]);
-  const visibleRanges = ed.getVisibleRanges().map((r) => [r.startLineNumber - 1, r.startColumn - 1, r.endLineNumber - 1, r.endColumn - 1]);
-  return { active: keyOf(doc), editors: [{ key: keyOf(doc), selections, visibleRanges, viewColumn: 1 }] };
+  // Every visible text editor (main group, right group), like window.visibleTextEditors.
+  const shown: { doc: Doc; ed: monaco.editor.IStandaloneCodeEditor; column: number }[] = [];
+  if (editors.mainDoc && !editors.activeExtra) shown.push({ doc: editors.mainDoc, ed: editors.mainEditor, column: 1 });
+  if (editors.rightDoc && !editors.activeRight && editors.rightEditor) shown.push({ doc: editors.rightDoc, ed: editors.rightEditor, column: 2 });
+  const active = editors.active;
+  const activeShown = active && shown.some((x) => x.doc === active) && !(editors.activeGroup === 1 ? editors.activeExtra : editors.activeRight);
+  return {
+    active: activeShown ? keyOf(active) : null,
+    editors: shown.map(({ doc, ed, column }) => ({
+      key: keyOf(doc),
+      selections: (ed.getSelections() ?? []).map((s) => [s.selectionStartLineNumber - 1, s.selectionStartColumn - 1, s.positionLineNumber - 1, s.positionColumn - 1]),
+      visibleRanges: ed.getVisibleRanges().map((r) => [r.startLineNumber - 1, r.startColumn - 1, r.endLineNumber - 1, r.endColumn - 1]),
+      viewColumn: column,
+    })),
+  };
 }
 
 function syncEditors(now = false) {
@@ -1142,12 +1151,15 @@ function syncTabs() {
         viewColumn: 1,
         isActive: editors.activeGroup === 1,
         tabs: [
-          ...editors.docs.map((d) => ({ label: d.title, kind: "text", key: keyOf(d), isActive: d === editors.active && !editors.activeExtra, isDirty: editors.isDirty(d), isPinned: false, isPreview: false })),
+          ...editors.docs.filter((d) => d.group !== 2).map((d) => ({ label: d.title, kind: "text", key: keyOf(d), isActive: d === editors.mainDoc && !editors.activeExtra, isDirty: editors.isDirty(d), isPinned: false, isPreview: false })),
           ...extraTabs.filter((t) => t.group !== 2),
         ],
       },
     ];
-    const right = extraTabs.filter((t) => t.group === 2);
+    const right = [
+      ...editors.docs.filter((d) => d.group === 2).map((d) => ({ label: d.title, kind: "text", key: keyOf(d), isActive: d === editors.rightDoc && !editors.activeRight, isDirty: editors.isDirty(d), isPinned: false, isPreview: false, group: 2 })),
+      ...extraTabs.filter((t) => t.group === 2),
+    ];
     if (right.length) groups.push({ viewColumn: 2, isActive: editors.activeGroup === 2, tabs: right });
     hostNotify("tabs", { groups });
   }, 50);
@@ -1565,7 +1577,7 @@ export function initExtensionHost(d: ExtHostDeps) {
   });
   editors.on("cursor", () => syncEditors());
   editors.on("content", () => syncTabs());
-  editors.editor.onDidScrollChange(() => syncEditors());
+  editors.onEachEditor((ed) => ed.onDidScrollChange(() => syncEditors()));
   editors.onReloaded((doc) => hostNotify("documents.dirty", { key: keyOf(doc), isDirty: false }));
   editors.onSaved((path) => {
     const doc = editors.findByPath(path);
