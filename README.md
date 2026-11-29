@@ -188,7 +188,8 @@ Extensions follow VS Code's own format. A `.vsix` is unpacked as is, and `packag
 | `productIconThemes` | ⏳ planned |
 | `commands` (Command Palette), `configuration` (defaults, `getConfiguration` / `update`) | ✅ extension host |
 | Extension code (`main`, `activationEvents`) | ✅ extension host (Node.js) |
-| Webviews (views and panels), `keybindings`, `menus`, `viewsContainers` | ⏳ in progress |
+| Webviews: sidebar views (`viewsContainers` + `views`) and panels as editor tabs; `keybindings` with `when` clauses | ✅ extension host |
+| `menus`, tree views, custom editors, debug adapters, notebooks | ⏳ |
 | Web-only extensions (`browser` entry point) | ✗ |
 | VS Code Remote extensions (Remote-SSH, Open Remote - SSH) | ✗ rely on VS Code's remote server architecture; use Taara's built-in Remote SSH instead |
 | Marketplace (Open VSX): search, categories, platform-specific builds (win32-x64), SHA-256 verified download | ✅ |
@@ -218,6 +219,14 @@ extension can't freeze the editor. The host starts only when an enabled extensio
 - **Secrets** are encrypted with Windows DPAPI (`secrets.json`, readable only by your Windows
   account). Extension state lives in `%LOCALAPPDATA%\com.taaramcu.editor\ext-storage\`.
 - Processes started by extensions are in a Windows job object with the host, so they end with it.
+- **Webviews** are iframes served from Taara's own `taara-webview` scheme, with VS Code's
+  `acquireVsCodeApi()` (messages, `getState`/`setState`), theme CSS variables (`--vscode-*`,
+  `vscode-dark`/`vscode-light` body classes) and default styles. They run **sandboxed with an
+  opaque origin**: they can't reach the editor page nor call Taara's backend, and only load files
+  from the extension folder / `localResourceRoots`. `localStorage` is emulated and kept per view.
+- Tested with **Claude Code**: its chat runs in the sidebar or in an editor tab, with the active
+  file as context, sign-in from `~/.claude`, the folder trust prompt, and its IDE MCP server
+  (`claude` in the terminal sees "Taara Editor" via `/ide`).
 - Remote (ssh://) folders: extensions run locally and don't see the remote folder yet.
 
 ## Roadmap
@@ -226,7 +235,7 @@ extension can't freeze the editor. The host starts only when an enabled extensio
 - [x] Declarative VSIX support (themes, grammars, languages, snippets)
 - [x] File icon themes from VSIX
 - [x] Open VSX marketplace (search, install, update)
-- [x] Node extension host + `vscode` API subset (webviews in progress)
+- [x] Node extension host + `vscode` API subset, webviews (Claude Code runs)
 - [x] LSP (clangd) integration
 - [x] Build / flash for STM32 (ported from the Python version)
 - [x] Debugging (ST-LINK GDB server / OpenOCD / any GDB server + GDB/MI)

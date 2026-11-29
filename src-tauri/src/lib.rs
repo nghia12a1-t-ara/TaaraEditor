@@ -13,6 +13,7 @@ mod secrets;
 mod settings;
 mod symbols;
 mod tasks;
+mod webview;
 mod win;
 
 /// Paths passed on the command line (e.g. "Open with Taara Editor").
@@ -47,6 +48,12 @@ pub fn run() {
         .manage(std::sync::Arc::new(pty::PtyState::default()))
         .manage(std::sync::Arc::new(remote::RemoteState::default()))
         .manage(std::sync::Arc::new(debug::ProcState::default()))
+        .manage(std::sync::Arc::new(webview::WebviewState::default()))
+        // Extension webviews: their own origin (http://taara-webview.localhost on Windows).
+        .register_asynchronous_uri_scheme_protocol("taara-webview", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            std::thread::spawn(move || responder.respond(webview::handle(&app, &request)));
+        })
         .invoke_handler(tauri::generate_handler![
             get_startup_paths,
             stop_child_processes,
@@ -108,6 +115,8 @@ pub fn run() {
             exthost::node_install,
             exthost::exthost_paths,
             exthost::open_external,
+            webview::webview_set_html,
+            webview::webview_dispose,
             secrets::secret_get,
             secrets::secret_set,
             secrets::secret_delete,

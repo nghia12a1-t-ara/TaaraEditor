@@ -433,6 +433,9 @@ function createDiagnosticCollection(name) {
 
 // ------------------------------------------------------------------ webviews
 
+// Webviews are iframes on Taara's `taara-webview` scheme (see src-tauri/src/webview.rs).
+const WEBVIEW_ORIGIN = process.platform === "win32" ? "http://taara-webview.localhost" : "taara-webview://localhost";
+
 let webviewSeq = 0;
 const webviews = new Map(); // handle -> { emitter, ... }
 
@@ -455,15 +458,19 @@ function makeWebview(handle, ext, options) {
       opts = { ...(v || {}) };
       rpc.notify("webview.options", { handle, options: serializeWebviewOptions(opts) });
     },
-    cspSource: "http://asset.localhost https://asset.localhost",
+    cspSource: WEBVIEW_ORIGIN,
     onDidReceiveMessage: received.event,
     postMessage(message) {
       rpc.notify("webview.post", { handle, message });
       return Promise.resolve(true);
     },
     asWebviewUri(uri) {
-      // Tauri asset protocol (scope: extensions folder), as convertFileSrc() builds it.
-      return T.Uri.parse(`http://asset.localhost/${encodeURIComponent(uriOf(uri).fsPath)}`);
+      uri = uriOf(uri);
+      if (uri.scheme !== "file") return uri;
+      // Forward slashes keep relative URLs (fonts/x.woff in a CSS file) working.
+      const p = uri.fsPath.replace(/\\/g, "/").replace(/^\/+/, "");
+      const [scheme, authority] = WEBVIEW_ORIGIN.split("://");
+      return T.Uri.from({ scheme, authority, path: "/res/" + p });
     },
   };
   webviews.set(handle, { received, ext });
@@ -549,6 +556,7 @@ rpc.on("webviewPanel.viewState", ({ handle, active, visible, viewColumn }) => {
 const views = new Map(); // handle -> view internals
 
 rpc.handle("webviewView.resolve", async ({ viewId, handle, state: savedState }) => {
+  if (!viewProviders.has(viewId)) await require("./host").activateByEvent(`onView:${viewId}`);
   const entry = viewProviders.get(viewId);
   if (!entry) throw new Error(`No webview view provider for ${viewId}`);
   const disposeEmitter = new T.EventEmitter();
@@ -607,6 +615,7 @@ rpc.on("webviewView.disposed", ({ handle }) => {
   e.disposeEmitter.fire();
 });
 rpc.handle("webviewPanel.deserialize", async ({ viewType, handle, title, state: savedState, viewColumn, options }) => {
+  if (!panelSerializers.has(viewType)) await require("./host").activateByEvent(`onWebviewPanel:${viewType}`);
   const entry = panelSerializers.get(viewType);
   if (!entry) return false;
   const panel = createPanelObject(handle, viewType, title, viewColumn ?? 1, options, entry.ext);
@@ -787,7 +796,8 @@ function buildTabGroups() {
       let input;
       if (t.kind === "text") input = new T.TabInputText(core.uriFromKey(t.key));
       else if (t.kind === "diff") input = new T.TabInputTextDiff(core.uriFromKey(t.originalKey), core.uriFromKey(t.key));
-      else if (t.kind === "webview") input = new T.TabInputWebview(t.viewType);
+      // VS Code reports panels as "mainThreadWebview-<viewType>".
+      else if (t.kind === "webview") input = new T.TabInputWebview(`mainThreadWebview-${t.viewType}`);
       else if (t.kind === "terminal") input = new T.TabInputTerminal();
       const tab = { label: t.label, group, input, isActive: !!t.isActive, isDirty: !!t.isDirty, isPinned: !!t.isPinned, isPreview: !!t.isPreview, _ui: t };
       if (tab.isActive) group.activeTab = tab;
@@ -798,10 +808,20 @@ function buildTabGroups() {
 }
 
 let tabGroupsCache = [];
+const tabId = (t) => `${t.kind}|${t.handle ?? t.key ?? ""}|${t.originalKey ?? ""}`;
 rpc.on("tabs", (s) => {
+  const before = new Map(tabGroupsCache.flatMap((g) => g.tabs).map((t) => [tabId(t._ui), t]));
   tabState = s;
   tabGroupsCache = buildTabGroups();
-  emitters.tabs.fire({ opened: [], closed: [], changed: tabGroupsCache.flatMap((g) => g.tabs) });
+  const after = tabGroupsCache.flatMap((g) => g.tabs);
+  const afterIds = new Set(after.map((t) => tabId(t._ui)));
+  const opened = after.filter((t) => !before.has(tabId(t._ui)));
+  const closed = [...before.entries()].filter(([id]) => !afterIds.has(id)).map(([, t]) => t);
+  const changed = after.filter((t) => {
+    const b = before.get(tabId(t._ui));
+    return b && (b.isActive !== t.isActive || b.isDirty !== t.isDirty || b.label !== t.label);
+  });
+  if (opened.length || closed.length || changed.length) emitters.tabs.fire({ opened, closed, changed });
   emitters.tabGroups.fire({ opened: [], closed: [], changed: tabGroupsCache });
 });
 

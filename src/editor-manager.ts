@@ -24,6 +24,18 @@ export interface Doc {
   savedVersion: number;
 }
 
+/** A non-text tab in the editor area (extension webview panels). */
+export interface ExtraTab {
+  id: string;
+  title: string;
+  el: HTMLElement;
+  /** Icon image URL (optional). */
+  iconUrl?: string;
+  /** The user asked to close the tab; the owner calls removeExtraTab(). */
+  onClose: () => void;
+  onVisibility?: (visible: boolean) => void;
+}
+
 export interface RevealOptions {
   line?: number;
   column?: number;
@@ -37,6 +49,9 @@ class EditorManager {
   editor!: monaco.editor.IStandaloneCodeEditor;
   docs: Doc[] = [];
   active: Doc | null = null;
+  extraTabs: ExtraTab[] = [];
+  /** The extra tab shown instead of the text editor, if any. */
+  activeExtra: ExtraTab | null = null;
   private untitled = 0;
   private listeners: { active: Listener[]; content: Listener[]; cursor: Listener[]; docs: Listener[] } = {
     active: [],
@@ -187,8 +202,13 @@ class EditorManager {
   }
 
   activate(doc: Doc) {
-    if (this.active === doc) return;
-    if (this.active) this.active.viewState = this.editor.saveViewState();
+    if (this.active === doc && !this.activeExtra) return;
+    if (this.activeExtra) {
+      const prev = this.activeExtra;
+      this.activeExtra = null;
+      prev.onVisibility?.(false);
+    }
+    if (this.active && this.active !== doc) this.active.viewState = this.editor.saveViewState();
     this.active = doc;
     this.editor.setModel(doc.model);
     if (doc.viewState) this.editor.restoreViewState(doc.viewState);
@@ -233,6 +253,7 @@ class EditorManager {
       else {
         this.editor.setModel(null);
         this.updateVisibility();
+        if (this.extraTabs.length && !this.activeExtra) this.activateExtra(this.extraTabs[this.extraTabs.length - 1]);
         this.emit("active");
       }
     }
@@ -354,11 +375,65 @@ class EditorManager {
   }
 
   private updateVisibility() {
-    const empty = !this.active;
-    this.hostEl.style.display = empty ? "none" : "";
+    const extra = this.activeExtra;
+    const empty = !this.active && !extra;
+    const text = !!this.active && !extra;
+    this.hostEl.style.display = text ? "" : "none";
     this.tabsEl.style.display = empty ? "none" : "";
     this.welcomeEl.style.display = empty ? "" : "none";
-    document.getElementById("breadcrumb")!.style.display = empty ? "none" : "";
+    document.getElementById("breadcrumb")!.style.display = text ? "" : "none";
+    for (const t of this.extraTabs) t.el.style.display = t === extra ? "" : "none";
+  }
+
+  // ---------------------------------------------------------------- extra tabs
+
+  addExtraTab(t: ExtraTab, activate = true) {
+    this.extraTabs.push(t);
+    t.el.classList.add("extra-tab-host");
+    t.el.style.display = "none";
+    this.hostEl.after(t.el);
+    if (activate) this.activateExtra(t);
+    else {
+      this.updateVisibility();
+      this.renderTabs();
+    }
+    this.emit("docs");
+  }
+
+  activateExtra(t: ExtraTab) {
+    if (this.activeExtra === t) return;
+    const prev = this.activeExtra;
+    if (!prev && this.active) this.active.viewState = this.editor.saveViewState();
+    this.activeExtra = t;
+    this.updateVisibility();
+    this.renderTabs();
+    prev?.onVisibility?.(false);
+    t.onVisibility?.(true);
+    this.emit("active");
+  }
+
+  removeExtraTab(t: ExtraTab) {
+    const i = this.extraTabs.indexOf(t);
+    if (i < 0) return;
+    this.extraTabs.splice(i, 1);
+    t.el.remove();
+    if (this.activeExtra === t) {
+      this.activeExtra = null;
+      const other = this.extraTabs[Math.min(i, this.extraTabs.length - 1)];
+      if (!this.active && other) this.activateExtra(other);
+      else if (this.active) {
+        this.editor.setModel(this.active.model);
+        if (this.active.viewState) this.editor.restoreViewState(this.active.viewState);
+      }
+    }
+    this.updateVisibility();
+    this.renderTabs();
+    this.emit("docs");
+    this.emit("active");
+  }
+
+  updateExtraTab(_t: ExtraTab) {
+    this.renderTabs();
   }
 
   renderTabs() {
@@ -371,7 +446,7 @@ class EditorManager {
         const tab = h(
           "div",
           {
-            class: `tab${doc === this.active ? " active" : ""}${dirty ? " dirty" : ""}`,
+            class: `tab${doc === this.active && !this.activeExtra ? " active" : ""}${dirty ? " dirty" : ""}`,
             title: doc.path ?? doc.title,
             draggable: "true",
           },
@@ -421,6 +496,33 @@ class EditorManager {
           const [moved] = this.docs.splice(from, 1);
           this.docs.splice(i, 0, moved);
           this.renderTabs();
+        });
+        return tab;
+      }),
+      ...this.extraTabs.map((t) => {
+        const tab = h(
+          "div",
+          { class: `tab extra${t === this.activeExtra ? " active" : ""}`, title: t.title },
+          t.iconUrl ? h("img", { class: "tab-icon", src: t.iconUrl, alt: "" }) : null,
+          h("span", { class: "tab-label", text: t.title }),
+          h(
+            "span",
+            {
+              class: "tab-close",
+              title: "Close",
+              onclick: (e: Event) => {
+                e.stopPropagation();
+                t.onClose();
+              },
+            },
+            icon("close"),
+          ),
+        );
+        tab.addEventListener("mousedown", (e) => {
+          if (e.button === 0) this.activateExtra(t);
+        });
+        tab.addEventListener("auxclick", (e) => {
+          if (e.button === 1) t.onClose();
         });
         return tab;
       }),

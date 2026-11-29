@@ -32,7 +32,7 @@ import { buildAndFlash, configureTasks, describeConfig, onBuildStatus, runTask, 
 import { installEolMarkers } from "./eol-markers";
 import { checkForUpdates, initUpdater, onUpdateState, promptInstall, type UpdateState } from "./updater";
 import { showOnboarding } from "./ui/onboarding";
-import { extHostFoldersChanged, extHostThemeChanged, initExtensionHost, onExtHostStatus, restartExtensionHost, showExtensionHostLog, startExtensionHost, stopExtensionHost } from "./ext-host";
+import { extHostFoldersChanged, extHostThemeChanged, handleExtensionKey, refreshWebviewThemes, initExtensionHost, onExtHostStatus, restartExtensionHost, showExtensionHostLog, startExtensionHost, stopExtensionHost } from "./ext-host";
 import wordWrapIcon from "./icons/word-wrap.svg?url";
 import showAllIcon from "./icons/show_all_char.svg?url";
 import functionListIcon from "./icons/function-list.svg?url";
@@ -121,16 +121,37 @@ async function configureDebug() {
   );
 }
 
+/** Sidebar views contributed by extensions (webview views), keyed "ext:<container>". */
+const extViews = new Map<string, { title: string; el: HTMLElement; onVisibility: (visible: boolean) => void; button: HTMLElement }>();
+/** The view to show once its extension has registered it (restored session). */
+let wantedView = "";
+let shownExtView = "";
+
+const viewEl = (name: string) => views[name]?.el ?? extViews.get(name)?.el;
+
+function notifyExtView() {
+  const now = settings.sidebarVisible && extViews.has(settings.sidebarView) ? settings.sidebarView : "";
+  if (now === shownExtView) return;
+  extViews.get(shownExtView)?.onVisibility(false);
+  shownExtView = now;
+  extViews.get(now)?.onVisibility(true);
+}
+
 function showView(name: string, toggle = false) {
   if (toggle && settings.sidebarVisible && settings.sidebarView === name) {
     setSidebarVisible(false);
     return;
   }
-  settings.sidebarView = views[name] ? name : "explorer";
+  settings.sidebarView = viewEl(name) ? name : "explorer";
   setSidebarVisible(true);
-  $("sidebar-content").replaceChildren(views[settings.sidebarView].el);
+  // Views stay in the DOM (hidden), so webviews keep their state.
+  const host = $("sidebar-content");
+  const el = viewEl(settings.sidebarView)!;
+  if (el.parentElement !== host) host.append(el);
+  for (const c of host.children) (c as HTMLElement).style.display = c === el ? "" : "none";
   document.querySelectorAll(".activity").forEach((a) => a.classList.toggle("active", (a as HTMLElement).dataset.view === settings.sidebarView));
   if (settings.sidebarView === "extensions") extensionsView.render();
+  notifyExtView();
   saveSettings();
 }
 
@@ -139,7 +160,38 @@ function setSidebarVisible(v: boolean) {
   $("sidebar").style.display = v ? "" : "none";
   $("sidebar-sash").style.display = v ? "" : "none";
   document.querySelectorAll(".activity").forEach((a) => a.classList.toggle("active", v && (a as HTMLElement).dataset.view === settings.sidebarView));
+  notifyExtView();
   saveSettings();
+}
+
+function addSidebarView(v: { id: string; title: string; iconCss: string; el: HTMLElement; onVisibility: (visible: boolean) => void }) {
+  removeSidebarView(v.id);
+  const mask = h("span", { class: "activity-mask" });
+  if (v.iconCss) mask.style.setProperty("--icon", v.iconCss);
+  const button = h("button", { class: "activity", title: v.title, dataset: { view: v.id } }, v.iconCss ? mask : h("span", { text: v.title.slice(0, 2) }));
+  button.addEventListener("click", () => showView(v.id, true));
+  $("activitybar").querySelector(".activity-spacer")!.before(button);
+  extViews.set(v.id, { title: v.title, el: v.el, onVisibility: v.onVisibility, button });
+  if (wantedView === v.id) {
+    wantedView = "";
+    showView(v.id);
+  }
+}
+
+function removeSidebarView(id: string) {
+  const v = extViews.get(id);
+  if (!v) return;
+  if (shownExtView === id) {
+    v.onVisibility(false);
+    shownExtView = "";
+  }
+  extViews.delete(id);
+  v.button.remove();
+  v.el.remove();
+  if (settings.sidebarView === id) {
+    wantedView = id;
+    showView("explorer");
+  }
 }
 
 let outline: Outline;
@@ -1036,6 +1088,12 @@ function installKeybindings() {
         chord = combo; // Monaco also uses Ctrl+K chords, so don't swallow it
         return;
       }
+      // Keybindings contributed by extensions (with their `when` clauses) come first.
+      if (handleExtensionKey(combo)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const id = byKey.get(combo);
       if (id) {
         e.preventDefault();
@@ -1166,11 +1224,17 @@ async function main() {
     taaraCommandIds: () => [...commands.keys()].filter((id) => !extCommandIds.has(id)),
     openFolder: (path) => openFolder(path),
     reloadWindow: () => reloadWindow(),
+    addSidebarView,
+    removeSidebarView,
+    revealSidebarView: (id) => showView(id),
   });
   onExtHostStatus((s, detail) => {
     if (s === "crashed" || s === "no-node") console.warn(`[exthost] ${s}: ${detail}`);
   });
-  onThemeScopes(() => extHostThemeChanged());
+  onThemeScopes(() => {
+    extHostThemeChanged();
+    refreshWebviewThemes();
+  });
   dbg.onDebugConsole((text, kind) => terminal.debugLog(text, kind));
   terminal.listShells().then((s) => (terminalShells = s));
   if (settings.panelVisible) terminal.show(false);
@@ -1186,6 +1250,7 @@ async function main() {
     $("outline").style.width = `${w}px`;
     saveSettings();
   }, true);
+  if (settings.sidebarView.startsWith("ext:")) wantedView = settings.sidebarView;
   showView(settings.sidebarView);
   setSidebarVisible(settings.sidebarVisible);
   setOutlineVisible(settings.outlineVisible);

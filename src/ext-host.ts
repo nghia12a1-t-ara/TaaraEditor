@@ -8,7 +8,8 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { monaco } from "./monaco-setup";
 import { api, type ExtensionInfo } from "./api";
 import { isRemote } from "./remote";
-import { editors, type Doc } from "./editor-manager";
+import { editors, type Doc, type ExtraTab } from "./editor-manager";
+import { h } from "./ui/dom";
 import { saveSettings, settings } from "./settings";
 import { installedExtensions } from "./extension-host";
 import { allThemes } from "./themes";
@@ -17,6 +18,8 @@ import { notify, progressNotification } from "./ui/notifications";
 import { showInputBox, showQuickPick } from "./ui/quickpick";
 import { renderCodicons, type StatusBar } from "./ui/statusbar";
 import type { TerminalPanel } from "./ui/terminal-panel";
+import { WebviewFrame } from "./ui/webviews";
+import { convertFileSrc } from "@tauri-apps/api/core";
 
 export interface ExtHostDeps {
   statusBar: StatusBar;
@@ -29,6 +32,10 @@ export interface ExtHostDeps {
   taaraCommandIds(): string[];
   openFolder(path: string): Promise<void>;
   reloadWindow(): void;
+  /** Sidebar views contributed by extensions (activity bar entries). */
+  addSidebarView(v: { id: string; title: string; iconCss: string; el: HTMLElement; onVisibility: (visible: boolean) => void }): void;
+  removeSidebarView(id: string): void;
+  revealSidebarView(id: string): void;
 }
 
 type Status = "off" | "starting" | "running" | "stopped" | "crashed" | "no-node";
@@ -272,6 +279,8 @@ export async function startExtensionHost(interactive = true): Promise<void> {
       extensions: exts.map((e) => ({ path: e.path, manifest: e.manifest })),
     });
     registerContributedCommands(exts);
+    registerKeybindings(exts);
+    await registerViewContainers(exts);
     syncAllDocuments();
     syncEditors();
     syncTabs();
@@ -318,6 +327,15 @@ function resetUiState() {
   progress.clear();
   for (const d of known.values()) d.subs.forEach((s) => s.dispose());
   known.clear();
+  for (const p of panels.values()) {
+    p.frame.dispose();
+    editors.removeExtraTab(p.tab);
+  }
+  panels.clear();
+  for (const c of containers.values()) deps.removeSidebarView(c.id);
+  containers.clear();
+  viewSections.clear();
+  contextKeys.clear();
 }
 
 // ------------------------------------------------------------------ commands
@@ -359,6 +377,7 @@ async function builtinCommand(id: string, args: any[]): Promise<{ handled: boole
   switch (id) {
     case "setContext":
       contextKeys.set(String(a0), a1);
+      updateContainers();
       return { handled: true };
     case "vscode.open":
     case "vscode.openWith":
@@ -400,8 +419,333 @@ async function builtinCommand(id: string, args: any[]): Promise<{ handled: boole
     case "notebook.cell.quitEdit":
       return { handled: true };
   }
+  // "<viewId>.focus" / "workbench.view.extension.<containerId>": show a contributed view.
+  const viewFocus = /^(.+)\.(focus|open)$/.exec(id);
+  if (viewFocus && viewSections.has(viewFocus[1])) {
+    await revealView(viewFocus[1]);
+    return { handled: true };
+  }
+  const container = /^workbench\.view\.extension\.(.+)$/.exec(id);
+  if (container && containers.has(container[1])) {
+    deps.revealSidebarView(`ext:${container[1]}`);
+    return { handled: true };
+  }
+  if (/^workbench\.action\.(newGroup|splitEditor|focus(Left|Right|Above|Below|Next|Previous|First|Second|Third)Group|moveEditorTo|moveEditorToNewWindow|joinTwoGroups|joinAllGroups|closeGroup|closeEditorsInGroup|evenEditorWidths|toggleEditorGroupLayout|(un)?lockEditorGroup|(un)?pinEditor|keepEditor)/.test(id))
+    return { handled: true }; // Taara has a single editor group
   if (deps.runTaaraCommand(id)) return { handled: true };
   return { handled: false };
+}
+
+// ------------------------------------------------------------------ keybindings
+
+interface KeyBinding {
+  key: string;
+  command: string;
+  when?: string;
+  args?: unknown;
+}
+let keybindings: KeyBinding[] = [];
+
+function registerKeybindings(exts: ExtensionInfo[]) {
+  keybindings = [];
+  for (const e of exts) {
+    for (const k of e.manifest?.contributes?.keybindings ?? []) {
+      const key = (k?.win ?? k?.key ?? "").toLowerCase().replace(/\s+/g, "");
+      if (!key || !k.command || key.includes(" ")) continue;
+      keybindings.push({ key: key.replace(/\bcmd\b/g, "ctrl").replace(/\bmeta\b/g, "ctrl"), command: k.command, when: k.when, args: k.args });
+    }
+  }
+}
+
+/** Context keys that depend on where the focus is (for keybinding `when` clauses). */
+function focusContext() {
+  const el = document.activeElement as HTMLElement | null;
+  const editorTextFocus = editors.editor?.hasTextFocus?.() ?? false;
+  contextKeys.set("editorTextFocus", editorTextFocus);
+  contextKeys.set("editorFocus", editorTextFocus || !!editors.editor?.hasWidgetFocus?.());
+  contextKeys.set("terminalFocus", !!el?.closest?.("#panel .xterm"));
+  contextKeys.set("webviewFocus", el?.tagName === "IFRAME");
+  contextKeys.set("editorLangId", editors.active?.model.getLanguageId() ?? "");
+  contextKeys.set("resourceExtname", editors.active?.path?.match(/\.[^.\\/]+$/)?.[0] ?? "");
+}
+
+/** Run an extension keybinding for this key combo ("ctrl+shift+escape"); true if one matched. */
+export function handleExtensionKey(combo: string): boolean {
+  if (!keybindings.length || procId === null) return false;
+  const matches = keybindings.filter((k) => k.key === combo);
+  if (!matches.length) return false;
+  focusContext();
+  // Later contributions win, like VS Code.
+  const hit = [...matches].reverse().find((k) => evalWhen(k.when));
+  if (!hit) return false;
+  runCommandFromUi(hit.command, hit.args === undefined ? [] : [hit.args]);
+  return true;
+}
+
+// ------------------------------------------------------------------ when clauses
+
+/** Evaluate a VS Code `when` clause against the context keys (common subset). */
+export function evalWhen(expr: string | undefined): boolean {
+  if (!expr || !expr.trim()) return true;
+  const tokens = expr.match(/\s*(&&|\|\||===|!==|==|!=|=~|<=|>=|<|>|!|\(|\)|'[^']*'|"[^"]*"|[^\s&|!=<>()'"]+)/g)?.map((t) => t.trim()) ?? [];
+  let i = 0;
+  const value = (tok: string): unknown => {
+    if (tok === "true") return true;
+    if (tok === "false") return false;
+    if (/^-?\d+(\.\d+)?$/.test(tok)) return Number(tok);
+    if (/^['"]/.test(tok)) return tok.slice(1, -1);
+    if (tok.startsWith("config.")) return settings.extConfig[tok.slice(7)] ?? configDefault(tok.slice(7));
+    return contextKeys.get(tok);
+  };
+  const primary = (): unknown => {
+    const t = tokens[i++];
+    if (t === "!") return !primary();
+    if (t === "(") {
+      const v = or();
+      i++; // ")"
+      return v;
+    }
+    const left = value(t ?? "");
+    const op = tokens[i];
+    if (op && ["==", "===", "!=", "!==", "<", ">", "<=", ">=", "=~"].includes(op)) {
+      i++;
+      const rt = tokens[i++] ?? "";
+      const right = /^['"]/.test(rt) || !contextKeys.has(rt) ? value(rt) ?? rt : value(rt);
+      switch (op) {
+        case "==":
+        case "===":
+          return String(left) === String(right);
+        case "!=":
+        case "!==":
+          return String(left) !== String(right);
+        case "<":
+          return Number(left) < Number(right);
+        case ">":
+          return Number(left) > Number(right);
+        case "<=":
+          return Number(left) <= Number(right);
+        case ">=":
+          return Number(left) >= Number(right);
+        default:
+          return false;
+      }
+    }
+    return left;
+  };
+  const and = (): unknown => {
+    let v = primary();
+    while (tokens[i] === "&&") {
+      i++;
+      const r = primary();
+      v = !!v && !!r;
+    }
+    return v;
+  };
+  const or = (): unknown => {
+    let v = and();
+    while (tokens[i] === "||") {
+      i++;
+      const r = and();
+      v = !!v || !!r;
+    }
+    return v;
+  };
+  try {
+    return !!or();
+  } catch {
+    return false;
+  }
+}
+
+function configDefault(key: string): unknown {
+  for (const e of codeExtensions()) {
+    const c = e.manifest?.contributes?.configuration;
+    for (const section of Array.isArray(c) ? c : c ? [c] : []) {
+      const p = section?.properties?.[key];
+      if (p && "default" in p) return p.default;
+    }
+  }
+  return undefined;
+}
+
+// ------------------------------------------------------------------ webview views (sidebar)
+
+interface Container {
+  id: string;
+  title: string;
+  iconCss: string;
+  when?: string;
+  el: HTMLElement;
+  views: { id: string; name: string; when?: string }[];
+  shown: boolean;
+  visible: boolean;
+}
+
+interface ViewSection {
+  id: string;
+  container: string;
+  name: string;
+  el: HTMLElement;
+  body: HTMLElement;
+  frame: WebviewFrame | null;
+  handle: string | null;
+  resolving: Promise<void> | null;
+}
+
+const containers = new Map<string, Container>();
+const viewSections = new Map<string, ViewSection>();
+const registeredViews = new Set<string>();
+const frames = new Map<string, WebviewFrame>(); // handle -> frame (views and panels)
+let viewSeq = 0;
+
+async function iconCss(ext: ExtensionInfo, icon: string | undefined) {
+  if (!icon) return "";
+  try {
+    const path = `${ext.path}\\${icon.replace(/^\.?[\\/]/, "").replace(/\//g, "\\")}`;
+    if (/\.svg$/i.test(icon)) {
+      const svg = (await api.readTextFile(path)).content;
+      return `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
+    }
+    return `url("${convertFileSrc(path)}")`;
+  } catch {
+    return "";
+  }
+}
+
+/** Activity bar containers + their webview views, from the manifests. */
+async function registerViewContainers(exts: ExtensionInfo[]) {
+  for (const e of exts) {
+    const c = e.manifest?.contributes ?? {};
+    for (const vc of [...(c.viewsContainers?.activitybar ?? []), ...(c.viewsContainers?.secondarySidebar ?? []), ...(c.viewsContainers?.panel ?? [])]) {
+      if (!vc?.id || containers.has(vc.id)) continue;
+      const views = (c.views?.[vc.id] ?? []).filter((v: any) => v?.id && (v.type === "webview" || !v.type)).map((v: any) => ({ id: v.id, name: typeof v.name === "string" ? v.name : v.id, when: v.when }));
+      if (!views.length) continue;
+      const el = h("div", { class: "view ext-view" });
+      containers.set(vc.id, { id: vc.id, title: vc.title ?? vc.id, iconCss: await iconCss(e, vc.icon), when: vc.when, el, views, shown: false, visible: false });
+    }
+  }
+  updateContainers();
+}
+
+/** Show / hide containers and views whose `when` changed. */
+function updateContainers() {
+  for (const c of containers.values()) {
+    const visibleViews = c.views.filter((v) => evalWhen(v.when));
+    const show = evalWhen(c.when) && visibleViews.length > 0;
+    if (show && !c.shown) {
+      c.shown = true;
+      deps.addSidebarView({
+        id: `ext:${c.id}`,
+        title: c.title,
+        iconCss: c.iconCss,
+        el: c.el,
+        onVisibility: (v) => {
+          c.visible = v;
+          if (v) renderContainer(c);
+          for (const view of c.views) {
+            const sec = viewSections.get(view.id);
+            if (sec?.handle) hostNotify("webviewView.visibility", { handle: sec.handle, visible: v });
+          }
+        },
+      });
+    } else if (!show && c.shown) {
+      c.shown = false;
+      deps.removeSidebarView(`ext:${c.id}`);
+    }
+    if (c.visible) renderContainer(c);
+  }
+}
+
+function renderContainer(c: Container) {
+  const views = c.views.filter((v) => evalWhen(v.when));
+  const sections = views.map((v) => {
+    let sec = viewSections.get(v.id);
+    if (!sec) {
+      const body = h("div", { class: "ext-view-body" });
+      const el = h("div", { class: "ext-view-section" }, body);
+      sec = { id: v.id, container: c.id, name: v.name, el, body, frame: null, handle: null, resolving: null };
+      viewSections.set(v.id, sec);
+    }
+    sec.el.querySelector(".ext-view-section-head")?.remove();
+    if (views.length > 1) sec.el.prepend(h("div", { class: "ext-view-section-head", text: v.name }));
+    return sec;
+  });
+  const keep = new Set(sections.map((x) => x.el));
+  for (const child of [...c.el.children]) if (!keep.has(child as HTMLElement)) child.remove();
+  for (const sec of sections) if (sec.el.parentElement !== c.el) c.el.append(sec.el);
+  for (const sec of sections) resolveView(sec);
+}
+
+function frameEvents(handle: string) {
+  return {
+    onMessage: (message: unknown) => hostNotify("webview.message", { handle, message }),
+    onLink: (href: string) => {
+      if (/^command:/i.test(href)) {
+        const [cmd, q] = href.slice(8).split("?");
+        let args: unknown[] = [];
+        try {
+          args = q ? [].concat(JSON.parse(decodeURIComponent(q))) : [];
+        } catch {}
+        runCommandFromUi(cmd, args);
+      } else invoke("open_external", { url: href }).catch((e) => notify({ severity: "error", message: String(e) }));
+    },
+    onKeydown: (init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true })),
+  };
+}
+
+function resolveView(sec: ViewSection) {
+  if (sec.frame || sec.resolving || !registeredViews.has(sec.id) || procId === null) {
+    if (!registeredViews.has(sec.id) && !sec.frame && !sec.body.firstChild) sec.body.append(h("div", { class: "ext-view-empty muted", text: "Loading…" }));
+    return;
+  }
+  const handle = `view-${++viewSeq}`;
+  const ext = codeExtensions().find((e) => (Object.values(e.manifest?.contributes?.views ?? {}) as any[]).flat().some((v: any) => v?.id === sec.id));
+  const frame = new WebviewFrame(handle, frameEvents(handle), ext ? [ext.path] : [], `${ext?.id ?? "unknown"}/${sec.id}`);
+  sec.frame = frame;
+  sec.handle = handle;
+  frames.set(handle, frame);
+  sec.body.replaceChildren(frame.iframe);
+  sec.resolving = hostRequest("webviewView.resolve", { viewId: sec.id, handle })
+    .then(() => undefined)
+    .catch((e) => {
+      sec.body.replaceChildren(h("div", { class: "ext-view-empty muted", text: `Could not load this view: ${e instanceof Error ? e.message : e}` }));
+      frames.delete(handle);
+      sec.frame = null;
+      sec.handle = null;
+    })
+    .finally(() => (sec.resolving = null));
+}
+
+async function revealView(viewId: string) {
+  const sec = viewSections.get(viewId);
+  const c = sec ? containers.get(sec.container) : [...containers.values()].find((x) => x.views.some((v) => v.id === viewId));
+  if (!c) return;
+  if (!c.shown) {
+    // Asked for explicitly: show it even if its `when` clause says otherwise.
+    c.when = undefined;
+    updateContainers();
+  }
+  deps.revealSidebarView(`ext:${c.id}`);
+  await viewSections.get(viewId)?.resolving;
+  viewSections.get(viewId)?.frame?.focus();
+}
+
+// ------------------------------------------------------------------ webview panels (editor tabs)
+
+interface Panel {
+  handle: string;
+  viewType: string;
+  frame: WebviewFrame;
+  tab: ExtraTab;
+}
+const panels = new Map<string, Panel>();
+
+function panelTabs() {
+  return [...panels.values()].map((p) => ({ label: p.tab.title, kind: "webview", viewType: p.viewType, handle: p.handle, isActive: editors.activeExtra === p.tab, isDirty: false, isPinned: false, isPreview: false }));
+}
+
+export function refreshWebviewThemes() {
+  for (const f of frames.values()) f.updateTheme();
 }
 
 // ------------------------------------------------------------------ documents
@@ -487,7 +831,10 @@ function syncTabs() {
         {
           viewColumn: 1,
           isActive: true,
-          tabs: editors.docs.map((d) => ({ label: d.title, kind: "text", key: keyOf(d), isActive: d === editors.active, isDirty: editors.isDirty(d), isPinned: false, isPreview: false })),
+          tabs: [
+            ...editors.docs.map((d) => ({ label: d.title, kind: "text", key: keyOf(d), isActive: d === editors.active && !editors.activeExtra, isDirty: editors.isDirty(d), isPinned: false, isPreview: false })),
+            ...panelTabs(),
+          ],
         },
       ],
     });
@@ -801,9 +1148,73 @@ Object.assign(events, {
     terminals.delete(a.id);
   },
   "virtualDocument.changed": () => {},
-  "webviewView.register": () => {},
-  "webviewView.unregister": () => {},
+  "webviewView.register": (a: { viewId: string }) => {
+    registeredViews.add(a.viewId);
+    const sec = viewSections.get(a.viewId);
+    if (sec && containers.get(sec.container)?.visible) resolveView(sec);
+  },
+  "webviewView.unregister": (a: { viewId: string }) => registeredViews.delete(a.viewId),
+  "webviewView.update": (a: { handle: string; title?: string; badge?: { value: number } | null }) => {
+    const sec = [...viewSections.values()].find((x) => x.handle === a.handle);
+    if (sec && a.title !== undefined) sec.name = a.title;
+  },
+  "webviewView.show": (a: { handle: string }) => {
+    const sec = [...viewSections.values()].find((x) => x.handle === a.handle);
+    if (sec) revealView(sec.id);
+  },
+  "webview.html": (a: { handle: string; html: string }) => frames.get(a.handle)?.setHtml(a.html),
+  "webview.options": (a: { handle: string; options: { localResourceRoots: string[] } }) => {
+    const f = frames.get(a.handle);
+    if (f && a.options.localResourceRoots?.length) f.setOptions(a.options.localResourceRoots);
+  },
+  "webview.post": (a: { handle: string; message: unknown }) => frames.get(a.handle)?.post(a.message),
+  "webviewPanel.create": (a: { handle: string; viewType: string; title: string; preserveFocus: boolean; options: { localResourceRoots: string[] }; ext: string; extensionPath: string }) => {
+    const roots = a.options.localResourceRoots?.length ? a.options.localResourceRoots : [a.extensionPath];
+    const frame = new WebviewFrame(a.handle, frameEvents(a.handle), roots, `${a.ext}/${a.viewType}`);
+    frames.set(a.handle, frame);
+    const el = h("div", { class: "webview-panel" }, frame.iframe);
+    const tab: ExtraTab = {
+      id: a.handle,
+      title: a.title,
+      el,
+      onClose: () => {
+        closePanel(a.handle);
+        hostNotify("webviewPanel.closed", { handle: a.handle });
+      },
+      onVisibility: (visible) => {
+        hostNotify("webviewPanel.viewState", { handle: a.handle, active: visible, visible, viewColumn: 1 });
+        syncTabs();
+        if (visible) setTimeout(() => frame.focus(), 0);
+      },
+    };
+    panels.set(a.handle, { handle: a.handle, viewType: a.viewType, frame, tab });
+    editors.addExtraTab(tab, true);
+    syncTabs();
+  },
+  "webviewPanel.update": (a: { handle: string; title?: string; icon?: string }) => {
+    const p = panels.get(a.handle);
+    if (!p) return;
+    if (a.title !== undefined) p.tab.title = a.title;
+    if (a.icon) p.tab.iconUrl = convertFileSrc(a.icon);
+    editors.updateExtraTab(p.tab);
+    syncTabs();
+  },
+  "webviewPanel.reveal": (a: { handle: string; preserveFocus: boolean }) => {
+    const p = panels.get(a.handle);
+    if (p) editors.activateExtra(p.tab);
+  },
+  "webviewPanel.dispose": (a: { handle: string }) => closePanel(a.handle),
 } satisfies Record<string, Handler>);
+
+function closePanel(handle: string) {
+  const p = panels.get(handle);
+  if (!p) return;
+  panels.delete(handle);
+  frames.delete(handle);
+  p.frame.dispose();
+  editors.removeExtraTab(p.tab);
+  syncTabs();
+}
 
 async function runCommandFromUi(id: string, args: unknown[] = []) {
   const b = await builtinCommand(id, args).catch(() => ({ handled: false }));
