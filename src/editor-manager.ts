@@ -38,6 +38,8 @@ export interface ExtraTab {
   onClose: () => void;
   /** Ctrl+S while this tab is active. */
   onSave?: () => Promise<boolean> | boolean;
+  /** Editor group: 1 = main (left), 2 = right. */
+  group?: 1 | 2;
   onVisibility?: (visible: boolean) => void;
 }
 
@@ -55,8 +57,21 @@ class EditorManager {
   docs: Doc[] = [];
   active: Doc | null = null;
   extraTabs: ExtraTab[] = [];
-  /** The extra tab shown instead of the text editor, if any. */
+  /** The extra tab shown instead of the text editor in the main group, if any. */
   activeExtra: ExtraTab | null = null;
+  /** The active tab of the right group (only extra tabs live there). */
+  activeRight: ExtraTab | null = null;
+  /** Group the user last worked in. */
+  activeGroup: 1 | 2 = 1;
+  private mainBody!: HTMLElement;
+  private rightGroup!: HTMLElement;
+  private rightBody!: HTMLElement;
+  private rightTabsEl!: HTMLElement;
+  private layer!: HTMLElement;
+  private groupSash!: HTMLElement;
+  private dropEl!: HTMLElement;
+  private groupsEl!: HTMLElement;
+  private dragging: ExtraTab | null = null;
   private untitled = 0;
   private listeners: { active: Listener[]; content: Listener[]; cursor: Listener[]; docs: Listener[] } = {
     active: [],
@@ -73,6 +88,16 @@ class EditorManager {
     this.hostEl = host;
     this.tabsEl = tabs;
     this.welcomeEl = welcome;
+    const $ = (id: string) => document.getElementById(id)!;
+    this.mainBody = $("group-main-body");
+    this.rightGroup = $("group-right");
+    this.rightBody = $("group-right-body");
+    this.rightTabsEl = $("tabs-right");
+    this.layer = $("extra-layer");
+    this.groupSash = $("group-sash");
+    this.dropEl = $("group-drop");
+    this.groupsEl = $("editor-groups");
+    this.initGroups();
     this.editor = monaco.editor.create(host, {
       model: null,
       automaticLayout: true,
@@ -259,7 +284,8 @@ class EditorManager {
       else {
         this.editor.setModel(null);
         this.updateVisibility();
-        if (this.extraTabs.length && !this.activeExtra) this.activateExtra(this.extraTabs[this.extraTabs.length - 1]);
+        const leftExtras = this.extraTabs.filter((t) => t.group !== 2);
+        if (leftExtras.length && !this.activeExtra) this.activateExtra(leftExtras[leftExtras.length - 1]);
         this.emit("active");
       }
     }
@@ -458,19 +484,146 @@ class EditorManager {
     const empty = !this.active && !extra;
     const text = !!this.active && !extra;
     this.hostEl.style.display = text ? "" : "none";
-    this.tabsEl.style.display = empty ? "none" : "";
+    this.tabsEl.style.display = empty && !this.rightExtras().length ? "none" : "";
     this.welcomeEl.style.display = empty ? "" : "none";
     document.getElementById("breadcrumb")!.style.display = text ? "" : "none";
-    for (const t of this.extraTabs) t.el.style.display = t === extra ? "" : "none";
+    const right = this.rightExtras().length > 0;
+    this.rightGroup.style.display = right ? "" : "none";
+    this.groupSash.style.display = right ? "" : "none";
+    this.positionExtras();
+  }
+
+  private rightExtras() {
+    return this.extraTabs.filter((t) => t.group === 2);
+  }
+
+  /** Place the visible extra tabs over their group's body (they never move in the DOM). */
+  private positionExtras() {
+    const base = this.layer.getBoundingClientRect();
+    for (const t of this.extraTabs) {
+      const visible = t.group === 2 ? t === this.activeRight : t === this.activeExtra;
+      t.el.style.display = visible ? "" : "none";
+      if (!visible) continue;
+      const r = (t.group === 2 ? this.rightBody : this.mainBody).getBoundingClientRect();
+      Object.assign(t.el.style, { left: `${r.left - base.left}px`, top: `${r.top - base.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    }
+  }
+
+  // ---------------------------------------------------------------- editor groups
+
+  private initGroups() {
+    const relayout = () => this.positionExtras();
+    const ro = new ResizeObserver(relayout);
+    ro.observe(this.mainBody);
+    ro.observe(this.rightBody);
+    ro.observe(this.groupsEl);
+    window.addEventListener("resize", relayout);
+
+    // Resize the right group.
+    this.groupSash.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = this.rightGroup.getBoundingClientRect().width;
+      const total = this.groupsEl.getBoundingClientRect().width;
+      this.groupSash.classList.add("active");
+      // Iframes would swallow the mouse moves while dragging.
+      this.layer.style.pointerEvents = "none";
+      this.extraTabs.forEach((t) => (t.el.style.pointerEvents = "none"));
+      const move = (ev: MouseEvent) => {
+        const w = Math.max(220, Math.min(total - 220, startW - (ev.clientX - startX)));
+        this.rightGroup.style.width = `${w}px`;
+        this.positionExtras();
+      };
+      const up = () => {
+        this.groupSash.classList.remove("active");
+        this.layer.style.pointerEvents = "";
+        this.extraTabs.forEach((t) => (t.el.style.pointerEvents = ""));
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", up);
+      };
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    });
+
+    // Drag an extension tab to the right half to split, or back to the left.
+    const target = (x: number): 1 | 2 => {
+      const right = this.rightGroup.style.display !== "none" ? this.rightGroup.getBoundingClientRect() : null;
+      if (right) return x >= right.left ? 2 : 1;
+      const main = this.mainBody.getBoundingClientRect();
+      return x > main.left + main.width / 2 ? 2 : 1;
+    };
+    const showDrop = (g: 1 | 2 | null) => {
+      if (g === null) {
+        this.dropEl.style.display = "none";
+        return;
+      }
+      const base = this.groupsEl.getBoundingClientRect();
+      const right = this.rightGroup.style.display !== "none" ? this.rightGroup.getBoundingClientRect() : null;
+      const main = this.mainBody.getBoundingClientRect();
+      const r = g === 2 ? (right ?? { left: main.left + main.width / 2, width: main.width / 2 }) : { left: main.left, width: right ? right.left - main.left : main.width };
+      Object.assign(this.dropEl.style, { display: "block", left: `${r.left - base.left}px`, width: `${r.width}px` });
+    };
+    this.groupsEl.addEventListener("dragover", (e) => {
+      if (!this.dragging) return;
+      e.preventDefault();
+      const g = target(e.clientX);
+      showDrop(g === (this.dragging.group ?? 1) ? null : g);
+    });
+    this.groupsEl.addEventListener("dragleave", (e) => {
+      if (!this.groupsEl.contains(e.relatedTarget as Node)) showDrop(null);
+    });
+    this.groupsEl.addEventListener("drop", (e) => {
+      const t = this.dragging;
+      showDrop(null);
+      if (!t) return;
+      e.preventDefault();
+      this.moveExtraTab(t, target(e.clientX));
+    });
+    window.addEventListener("dragend", () => {
+      this.dragging = null;
+      showDrop(null);
+      this.layer.style.pointerEvents = "";
+      this.extraTabs.forEach((x) => (x.el.style.pointerEvents = ""));
+    });
+  }
+
+  /** Move an extra tab to the other editor group (its content is not reloaded). */
+  moveExtraTab(t: ExtraTab, group: 1 | 2) {
+    if ((t.group ?? 1) === group) return;
+    const wasLeftActive = this.activeExtra === t;
+    const wasRightActive = this.activeRight === t;
+    t.group = group;
+    if (wasLeftActive) {
+      this.activeExtra = null;
+      const other = this.extraTabs.filter((x) => x !== t && x.group !== 2).pop();
+      if (!this.active && other) this.activeExtra = other;
+      else if (this.active) {
+        this.editor.setModel(this.active.model);
+        if (this.active.viewState) this.editor.restoreViewState(this.active.viewState);
+      }
+    }
+    if (wasRightActive) this.activeRight = this.rightExtras().filter((x) => x !== t).pop() ?? null;
+    if (group === 2) this.activeRight = t;
+    else {
+      if (!this.activeExtra && this.active) this.active.viewState = this.editor.saveViewState();
+      this.activeExtra = t;
+    }
+    this.activeGroup = group;
+    this.updateVisibility();
+    this.renderTabs();
+    t.onVisibility?.(true);
+    this.emit("docs");
+    this.emit("active");
   }
 
   // ---------------------------------------------------------------- extra tabs
 
   addExtraTab(t: ExtraTab, activate = true) {
+    t.group ??= 1;
     this.extraTabs.push(t);
     t.el.classList.add("extra-tab-host");
     t.el.style.display = "none";
-    this.hostEl.after(t.el);
+    this.layer.append(t.el);
     if (activate) this.activateExtra(t);
     else {
       this.updateVisibility();
@@ -480,6 +633,18 @@ class EditorManager {
   }
 
   activateExtra(t: ExtraTab) {
+    this.activeGroup = t.group === 2 ? 2 : 1;
+    if (t.group === 2) {
+      if (this.activeRight === t) return;
+      const prev = this.activeRight;
+      this.activeRight = t;
+      this.updateVisibility();
+      this.renderTabs();
+      prev?.onVisibility?.(false);
+      t.onVisibility?.(true);
+      this.emit("active");
+      return;
+    }
     if (this.activeExtra === t) return;
     const prev = this.activeExtra;
     if (!prev && this.active) this.active.viewState = this.editor.saveViewState();
@@ -496,9 +661,15 @@ class EditorManager {
     if (i < 0) return;
     this.extraTabs.splice(i, 1);
     t.el.remove();
+    if (this.activeRight === t) {
+      this.activeRight = this.rightExtras().pop() ?? null;
+      this.activeRight?.onVisibility?.(true);
+      if (!this.activeRight) this.activeGroup = 1;
+    }
     if (this.activeExtra === t) {
       this.activeExtra = null;
-      const other = this.extraTabs[Math.min(i, this.extraTabs.length - 1)];
+      const others = this.extraTabs.filter((x) => x.group !== 2);
+      const other = others[Math.min(i, others.length - 1)];
       if (!this.active && other) this.activateExtra(other);
       else if (this.active) {
         this.editor.setModel(this.active.model);
@@ -513,6 +684,56 @@ class EditorManager {
 
   updateExtraTab(_t: ExtraTab) {
     this.renderTabs();
+  }
+
+  private extraTabEl(t: ExtraTab) {
+    const active = t.group === 2 ? t === this.activeRight : t === this.activeExtra;
+    const tab = h(
+      "div",
+      { class: `tab extra${active ? " active" : ""}`, title: t.title, draggable: "true" },
+      t.iconUrl ? h("img", { class: "tab-icon", src: t.iconUrl, alt: "" }) : null,
+      h("span", { class: "tab-label", text: t.title }),
+      h(
+        "span",
+        {
+          class: "tab-close",
+          title: "Close",
+          onclick: (e: Event) => {
+            e.stopPropagation();
+            t.onClose();
+          },
+        },
+        icon("close"),
+      ),
+    );
+    tab.addEventListener("mousedown", (e) => {
+      if (e.button === 0) this.activateExtra(t);
+    });
+    tab.addEventListener("auxclick", (e) => {
+      if (e.button === 1) t.onClose();
+    });
+    tab.addEventListener("dragstart", (e) => {
+      this.dragging = t;
+      e.dataTransfer?.setData("text/x-taara-extra", t.id);
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      // Let the drop target see the mouse over iframes.
+      this.extraTabs.forEach((x) => (x.el.style.pointerEvents = "none"));
+    });
+    tab.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      showMenu(
+        [
+          t.group === 2
+            ? { label: "Move to Main Group", action: () => this.moveExtraTab(t, 1) }
+            : { label: "Move to Right Group (Split)", action: () => this.moveExtraTab(t, 2) },
+          "-",
+          { label: "Close", action: () => t.onClose() },
+        ],
+        e.clientX,
+        e.clientY,
+      );
+    });
+    return tab;
   }
 
   renderTabs() {
@@ -578,35 +799,10 @@ class EditorManager {
         });
         return tab;
       }),
-      ...this.extraTabs.map((t) => {
-        const tab = h(
-          "div",
-          { class: `tab extra${t === this.activeExtra ? " active" : ""}`, title: t.title },
-          t.iconUrl ? h("img", { class: "tab-icon", src: t.iconUrl, alt: "" }) : null,
-          h("span", { class: "tab-label", text: t.title }),
-          h(
-            "span",
-            {
-              class: "tab-close",
-              title: "Close",
-              onclick: (e: Event) => {
-                e.stopPropagation();
-                t.onClose();
-              },
-            },
-            icon("close"),
-          ),
-        );
-        tab.addEventListener("mousedown", (e) => {
-          if (e.button === 0) this.activateExtra(t);
-        });
-        tab.addEventListener("auxclick", (e) => {
-          if (e.button === 1) t.onClose();
-        });
-        return tab;
-      }),
+      ...this.extraTabs.filter((t) => t.group !== 2).map((t) => this.extraTabEl(t)),
     );
     this.tabsEl.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    this.rightTabsEl.replaceChildren(...this.rightExtras().map((t) => this.extraTabEl(t)));
   }
 }
 

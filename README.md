@@ -231,6 +231,13 @@ extension can't freeze the editor. The host starts only when an enabled extensio
 - **Proposed edits** (Claude Code and others): `vscode.diff` opens a side-by-side diff tab whose
   right side can be edited; the extension's `editor/title` buttons (Accept / Reject) appear above
   it, closing the tab rejects, Ctrl+S saves the proposal.
+- **Split editor for extension tabs**: drag a webview / diff tab (e.g. the Claude Code chat) to
+  the right half of the editor to open it beside the code (or right-click the tab → Move to Right
+  Group); drag it back to merge. Panels opened with `ViewColumn.Beside` go to the right group.
+  Webviews are never reloaded when they move. Text files stay in the main group for now.
+- View containers of one extension that share a title and icon (Claude Code's chat and sessions,
+  which VS Code splits between its two sidebars) get one activity bar entry with collapsible
+  sections.
 - Files changed outside Taara (by `claude`, git, a build...) are reloaded automatically when they
   have no unsaved changes (undo still works).
 - Remote (ssh://) folders: extensions run locally and don't see the remote folder yet.

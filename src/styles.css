@@ -317,19 +317,75 @@ button {
   background: var(--bg);
 }
 
-#editor-host {
+/* Editor groups: the main group (text editor + tabs) and an optional right group. */
+#editor-groups {
   flex: 1;
   min-height: 0;
+  display: flex;
+  position: relative;
+}
+
+.editor-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+#group-main {
+  flex: 1;
+}
+
+#group-right {
+  flex: none;
+  width: 50%;
+  border-left: 1px solid var(--border);
+}
+
+.group-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+#editor-host {
+  position: absolute;
+  inset: 0;
 }
 
 #welcome {
-  flex: 1;
+  position: absolute;
+  inset: 0;
   overflow: auto;
+}
+
+/* Extension tabs (webviews, diffs) float above the group they belong to, so moving
+   them between groups never reloads their iframe. */
+#extra-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+#extra-layer > * {
+  pointer-events: auto;
+}
+
+#group-drop {
+  position: absolute;
+  top: 35px;
+  bottom: 0;
+  display: none;
+  z-index: 5;
+  background: color-mix(in srgb, var(--focus) 25%, transparent);
+  border: 2px dashed var(--focus);
+  pointer-events: none;
 }
 
 /* ---------------------------------------------------------------- tabs + breadcrumb */
 
-#tabs {
+#tabs,
+#tabs-right {
   display: flex;
   flex: none;
   height: 35px;
@@ -338,7 +394,8 @@ button {
   overflow-y: hidden;
 }
 
-#tabs::-webkit-scrollbar {
+#tabs::-webkit-scrollbar,
+#tabs-right::-webkit-scrollbar {
   height: 3px;
 }
 
@@ -1342,10 +1399,7 @@ kbd {
   flex: 1;
 }
 
-#editor-area.panel-maximized > #tabs,
-#editor-area.panel-maximized > #breadcrumb,
-#editor-area.panel-maximized > #editor-host,
-#editor-area.panel-maximized > #welcome,
+#editor-area.panel-maximized > #editor-groups,
 #editor-area.panel-maximized > #panel-sash {
   display: none !important;
 }
@@ -2427,13 +2481,7 @@ kbd {
 
 /* Extension webviews */
 .extra-tab-host {
-  flex: 1;
-  min-height: 0;
-  position: relative;
-}
-
-#editor-area.panel-maximized > .extra-tab-host {
-  display: none !important;
+  position: absolute;
 }
 
 .tab-icon {
@@ -2554,4 +2602,23 @@ kbd {
 .diff-tab-editor {
   flex: 1;
   min-height: 0;
+}
+
+.ext-view-section.collapsed {
+  flex: none;
+}
+
+.ext-view-section.collapsed .ext-view-body {
+  display: none;
+}
+
+.ext-view-section-head {
+  cursor: pointer;
+  user-select: none;
+}
+
+.ext-view-section-head .chevron {
+  display: inline-block;
+  width: 12px;
+  text-align: center;
 }

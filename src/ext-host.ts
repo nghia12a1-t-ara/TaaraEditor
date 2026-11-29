@@ -334,6 +334,7 @@ function resetUiState() {
   panels.clear();
   for (const c of containers.values()) deps.removeSidebarView(c.id);
   containers.clear();
+  containerAlias.clear();
   viewSections.clear();
   contextKeys.clear();
 }
@@ -437,8 +438,9 @@ async function builtinCommand(id: string, args: any[]): Promise<{ handled: boole
     return { handled: true };
   }
   const container = /^workbench\.view\.extension\.(.+)$/.exec(id);
-  if (container && containers.has(container[1])) {
-    deps.revealSidebarView(`ext:${container[1]}`);
+  const containerId = container ? (containerAlias.get(container[1]) ?? container[1]) : "";
+  if (container && containers.has(containerId)) {
+    deps.revealSidebarView(`ext:${containerId}`);
     return { handled: true };
   }
   if (/^workbench\.action\.(newGroup|splitEditor|focus(Left|Right|Above|Below|Next|Previous|First|Second|Third)Group|moveEditorTo|moveEditorToNewWindow|joinTwoGroups|joinAllGroups|closeGroup|closeEditorsInGroup|evenEditorWidths|toggleEditorGroupLayout|(un)?lockEditorGroup|(un)?pinEditor|keepEditor)/.test(id))
@@ -587,10 +589,13 @@ interface Container {
   iconCss: string;
   when?: string;
   el: HTMLElement;
-  views: { id: string; name: string; when?: string }[];
+  views: { id: string; name: string; when?: string; containerWhen?: string; collapsed: boolean }[];
   shown: boolean;
   visible: boolean;
 }
+
+/** Containers merged into another one (same extension, title and icon): id -> target id. */
+const containerAlias = new Map<string, string>();
 
 interface ViewSection {
   id: string;
@@ -627,12 +632,27 @@ async function iconCss(ext: ExtensionInfo, icon: string | undefined) {
 async function registerViewContainers(exts: ExtensionInfo[]) {
   for (const e of exts) {
     const c = e.manifest?.contributes ?? {};
+    const mine: Container[] = [];
     for (const vc of [...(c.viewsContainers?.activitybar ?? []), ...(c.viewsContainers?.secondarySidebar ?? []), ...(c.viewsContainers?.panel ?? [])]) {
-      if (!vc?.id || containers.has(vc.id)) continue;
-      const views = (c.views?.[vc.id] ?? []).filter((v: any) => v?.id && (v.type === "webview" || !v.type)).map((v: any) => ({ id: v.id, name: typeof v.name === "string" ? v.name : v.id, when: v.when }));
+      if (!vc?.id || containers.has(vc.id) || containerAlias.has(vc.id)) continue;
+      const icon = await iconCss(e, vc.icon);
+      const title = vc.title ?? vc.id;
+      // VS Code puts some of these in a secondary sidebar Taara doesn't have: containers of one
+      // extension that look the same share a single activity bar entry, as stacked sections.
+      const twin = mine.find((x) => x.title === title && x.iconCss === icon);
+      const views = (c.views?.[vc.id] ?? [])
+        .filter((v: any) => v?.id && (v.type === "webview" || !v.type))
+        .map((v: any) => ({ id: v.id, name: typeof v.name === "string" ? v.name : v.id, when: v.when, containerWhen: vc.when, collapsed: !!twin }));
       if (!views.length) continue;
+      if (twin) {
+        twin.views.push(...views);
+        containerAlias.set(vc.id, twin.id);
+        continue;
+      }
       const el = h("div", { class: "view ext-view" });
-      containers.set(vc.id, { id: vc.id, title: vc.title ?? vc.id, iconCss: await iconCss(e, vc.icon), when: vc.when, el, views, shown: false, visible: false });
+      const container: Container = { id: vc.id, title, iconCss: icon, when: undefined, el, views, shown: false, visible: false };
+      containers.set(vc.id, container);
+      mine.push(container);
     }
   }
   updateContainers();
@@ -641,7 +661,7 @@ async function registerViewContainers(exts: ExtensionInfo[]) {
 /** Show / hide containers and views whose `when` changed. */
 function updateContainers() {
   for (const c of containers.values()) {
-    const visibleViews = c.views.filter((v) => evalWhen(v.when));
+    const visibleViews = c.views.filter((v) => evalWhen(v.when) && evalWhen(v.containerWhen));
     const show = evalWhen(c.when) && visibleViews.length > 0;
     if (show && !c.shown) {
       c.shown = true;
@@ -668,7 +688,7 @@ function updateContainers() {
 }
 
 function renderContainer(c: Container) {
-  const views = c.views.filter((v) => evalWhen(v.when));
+  const views = c.views.filter((v) => evalWhen(v.when) && evalWhen(v.containerWhen));
   const sections = views.map((v) => {
     let sec = viewSections.get(v.id);
     if (!sec) {
@@ -678,13 +698,24 @@ function renderContainer(c: Container) {
       viewSections.set(v.id, sec);
     }
     sec.el.querySelector(".ext-view-section-head")?.remove();
-    if (views.length > 1) sec.el.prepend(h("div", { class: "ext-view-section-head", text: v.name }));
-    return sec;
+    // Several views: collapsible section headers (like VS Code's view panes).
+    const collapsed = views.length > 1 && v.collapsed;
+    sec.el.classList.toggle("collapsed", collapsed);
+    if (views.length > 1) {
+      const head = h("div", { class: "ext-view-section-head", title: collapsed ? "Expand" : "Collapse" }, h("span", { class: "chevron", text: collapsed ? "›" : "⌄" }), h("span", { text: v.name }));
+      head.addEventListener("click", () => {
+        v.collapsed = !v.collapsed;
+        renderContainer(c);
+      });
+      sec.el.prepend(head);
+    }
+    return { sec, collapsed };
   });
-  const keep = new Set(sections.map((x) => x.el));
+  const keep = new Set(sections.map((x) => x.sec.el));
   for (const child of [...c.el.children]) if (!keep.has(child as HTMLElement)) child.remove();
-  for (const sec of sections) if (sec.el.parentElement !== c.el) c.el.append(sec.el);
-  for (const sec of sections) resolveView(sec);
+  // Append only new sections: moving an existing one would reload its iframe.
+  for (const { sec } of sections) if (sec.el.parentElement !== c.el) c.el.append(sec.el);
+  for (const { sec, collapsed } of sections) if (!collapsed) resolveView(sec);
 }
 
 function frameEvents(handle: string) {
@@ -731,9 +762,15 @@ async function revealView(viewId: string) {
   const sec = viewSections.get(viewId);
   const c = sec ? containers.get(sec.container) : [...containers.values()].find((x) => x.views.some((v) => v.id === viewId));
   if (!c) return;
+  const view = c.views.find((v) => v.id === viewId);
+  if (view?.collapsed) {
+    view.collapsed = false;
+    if (c.visible) renderContainer(c);
+  }
   if (!c.shown) {
     // Asked for explicitly: show it even if its `when` clause says otherwise.
     c.when = undefined;
+    if (view) view.containerWhen = undefined;
     updateContainers();
   }
   deps.revealSidebarView(`ext:${c.id}`);
@@ -1001,7 +1038,17 @@ interface Panel {
 const panels = new Map<string, Panel>();
 
 function panelTabs() {
-  return [...panels.values()].map((p) => ({ label: p.tab.title, kind: "webview", viewType: p.viewType, handle: p.handle, isActive: editors.activeExtra === p.tab, isDirty: false, isPinned: false, isPreview: false }));
+  return [...panels.values()].map((p) => ({
+    label: p.tab.title,
+    kind: "webview",
+    viewType: p.viewType,
+    handle: p.handle,
+    isActive: editors.activeExtra === p.tab || editors.activeRight === p.tab,
+    isDirty: false,
+    isPinned: false,
+    isPreview: false,
+    group: p.tab.group ?? 1,
+  }));
 }
 
 export function refreshWebviewThemes() {
@@ -1086,19 +1133,23 @@ function syncTabs() {
   if (procId === null) return;
   window.clearTimeout(tabsTimer);
   tabsTimer = window.setTimeout(() => {
-    hostNotify("tabs", {
-      groups: [
-        {
-          viewColumn: 1,
-          isActive: true,
-          tabs: [
-            ...editors.docs.map((d) => ({ label: d.title, kind: "text", key: keyOf(d), isActive: d === editors.active && !editors.activeExtra, isDirty: editors.isDirty(d), isPinned: false, isPreview: false })),
-            ...panelTabs(),
-            ...[...diffs.values()].map((d) => ({ label: d.tab.title, kind: "diff", key: d.rightKey, originalKey: d.leftKey, isActive: editors.activeExtra === d.tab, isDirty: false, isPinned: false, isPreview: false })),
-          ],
-        },
-      ],
-    });
+    const extraTabs = [
+      ...panelTabs(),
+      ...[...diffs.values()].map((d) => ({ label: d.tab.title, kind: "diff", key: d.rightKey, originalKey: d.leftKey, isActive: editors.activeExtra === d.tab || editors.activeRight === d.tab, isDirty: false, isPinned: false, isPreview: false, group: d.tab.group ?? 1 })),
+    ];
+    const groups = [
+      {
+        viewColumn: 1,
+        isActive: editors.activeGroup === 1,
+        tabs: [
+          ...editors.docs.map((d) => ({ label: d.title, kind: "text", key: keyOf(d), isActive: d === editors.active && !editors.activeExtra, isDirty: editors.isDirty(d), isPinned: false, isPreview: false })),
+          ...extraTabs.filter((t) => t.group !== 2),
+        ],
+      },
+    ];
+    const right = extraTabs.filter((t) => t.group === 2);
+    if (right.length) groups.push({ viewColumn: 2, isActive: editors.activeGroup === 2, tabs: right });
+    hostNotify("tabs", { groups });
   }, 50);
 }
 
@@ -1444,7 +1495,7 @@ Object.assign(events, {
     if (f && a.options.localResourceRoots?.length) f.setOptions(a.options.localResourceRoots);
   },
   "webview.post": (a: { handle: string; message: unknown }) => frames.get(a.handle)?.post(a.message),
-  "webviewPanel.create": (a: { handle: string; viewType: string; title: string; preserveFocus: boolean; options: { localResourceRoots: string[] }; ext: string; extensionPath: string }) => {
+  "webviewPanel.create": (a: { handle: string; viewType: string; title: string; viewColumn: number; preserveFocus: boolean; options: { localResourceRoots: string[] }; ext: string; extensionPath: string }) => {
     const roots = a.options.localResourceRoots?.length ? a.options.localResourceRoots : [a.extensionPath];
     const frame = new WebviewFrame(a.handle, frameEvents(a.handle), roots, `${a.ext}/${a.viewType}`);
     frames.set(a.handle, frame);
@@ -1458,12 +1509,14 @@ Object.assign(events, {
         hostNotify("webviewPanel.closed", { handle: a.handle });
       },
       onVisibility: (visible) => {
-        hostNotify("webviewPanel.viewState", { handle: a.handle, active: visible, visible, viewColumn: 1 });
+        hostNotify("webviewPanel.viewState", { handle: a.handle, active: visible, visible, viewColumn: tab.group ?? 1 });
         syncTabs();
         if (visible) setTimeout(() => frame.focus(), 0);
       },
     };
     panels.set(a.handle, { handle: a.handle, viewType: a.viewType, frame, tab });
+    // ViewColumn.Beside (-2) or a column > 1: the right group, like VS Code's split.
+    if (a.viewColumn === -2 || a.viewColumn >= 2) tab.group = 2;
     editors.addExtraTab(tab, true);
     syncTabs();
   },

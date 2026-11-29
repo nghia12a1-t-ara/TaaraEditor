@@ -14,10 +14,23 @@
         <aside id="sidebar"><div id="sidebar-content"></div></aside>
         <div class="sash" id="sidebar-sash"></div>
         <main id="editor-area">
-          <div id="tabs"></div>
-          <div id="breadcrumb"></div>
-          <div id="editor-host"></div>
-          <div id="welcome"></div>
+          <div id="editor-groups">
+            <div class="editor-group" id="group-main">
+              <div id="tabs" class="tab-strip"></div>
+              <div id="breadcrumb"></div>
+              <div class="group-body" id="group-main-body">
+                <div id="editor-host"></div>
+                <div id="welcome"></div>
+              </div>
+            </div>
+            <div class="sash" id="group-sash"></div>
+            <div class="editor-group" id="group-right">
+              <div id="tabs-right" class="tab-strip"></div>
+              <div class="group-body" id="group-right-body"></div>
+            </div>
+            <div id="extra-layer"></div>
+            <div id="group-drop"></div>
+          </div>
           <div class="sash-h" id="panel-sash"></div>
           <section id="panel"></section>
         </main>
