@@ -3,7 +3,7 @@ import { editors } from "../editor-manager";
 import { symbolAt, type Sym, type SymbolKind } from "../symbols";
 import { h, icon } from "./dom";
 
-const kindBadge: Record<SymbolKind, string> = {
+export const kindBadge: Record<SymbolKind, string> = {
   function: "ƒ",
   method: "m",
   class: "C",

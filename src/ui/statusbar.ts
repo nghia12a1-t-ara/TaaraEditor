@@ -1,9 +1,12 @@
 // Status bar + breadcrumb.
 import { monaco, languageName } from "../monaco-setup";
-import { relativePath } from "../api";
+import { api, relativePath, samePath } from "../api";
 import { editors } from "../editor-manager";
 import { saveSettings, settings } from "../settings";
-import { symbolAt } from "../symbols";
+import { symbolAt, type Sym } from "../symbols";
+import { fileIcon } from "../file-icons";
+import { kindBadge } from "./outline";
+import { closeBreadcrumbPicker, showBreadcrumbPicker, type PickerItem } from "./breadcrumb-picker";
 import { h } from "./dom";
 import { onProblemsChanged, problemCounts } from "../problems";
 import { showQuickPick } from "./quickpick";
@@ -195,29 +198,80 @@ export class StatusBar {
     this.renderBreadcrumb();
   }
 
+  private crumbKey = "";
+
+  /**
+   * Folders › file › symbol, like VS Code. Clicking a folder lists its folders and files
+   * (folders expand in place); clicking the file or the symbol lists the file's symbols.
+   */
   private renderBreadcrumb() {
     const doc = editors.active;
     if (!doc) return;
     const rel = doc.path ? relativePath(settings.session.folder, doc.path) : doc.title;
     const parts = rel.split(/[\\/]/);
     const line = editors.editor.getPosition()?.lineNumber ?? 1;
-    const sym = symbolAt(editors.symbols(), line);
+    const syms = editors.symbols();
+    const sym = symbolAt(syms, line);
+    // Re-render only when something changed (an open drop-down stays anchored).
+    const key = `${doc.path ?? doc.title}|${rel}|${sym?.name ?? ""}:${sym?.line ?? 0}`;
+    if (key === this.crumbKey && this.breadcrumb.childElementCount) return;
+    this.crumbKey = key;
+    closeBreadcrumbPicker();
+
+    // Absolute path of each shown folder: the last parts.length segments of the document path.
+    const path = doc.path;
+    const sep = path && !path.startsWith("ssh://") && path.includes("\\") ? "\\" : "/";
+    const abs = path ? path.split(/[\\/]/) : [];
+    const offset = abs.length - parts.length;
+    const folderAt = (i: number) => abs.slice(0, offset + i + 1).join(sep);
+
     const crumbs: HTMLElement[] = [];
     parts.forEach((p, i) => {
       if (i) crumbs.push(h("span", { class: "crumb-sep", text: "›" }));
-      crumbs.push(h("span", { class: i === parts.length - 1 ? "crumb file" : "crumb", text: p }));
+      const isFile = i === parts.length - 1;
+      const c = h("span", { class: isFile ? "crumb file" : "crumb folder", text: p, title: isFile ? "Show symbols in this file" : "Show the contents of this folder" });
+      if (path && !isFile && offset + i >= 0) {
+        const dir = folderAt(i);
+        const next = folderAt(i + 1);
+        c.addEventListener("click", () => showBreadcrumbPicker(c, () => this.folderItems(dir, next, path)));
+      } else if (isFile) {
+        c.addEventListener("click", () => showBreadcrumbPicker(c, async () => this.symbolItems(syms, sym)));
+      }
+      crumbs.push(c);
     });
     if (sym) {
       crumbs.push(h("span", { class: "crumb-sep", text: "›" }));
-      const c = h("span", { class: "crumb symbol", text: sym.name, title: "Go to symbol" });
-      c.addEventListener("click", () => {
-        editors.editor.revealLineInCenter(sym.line);
-        editors.editor.setPosition({ lineNumber: sym.line, column: sym.column });
-        editors.editor.focus();
-      });
+      const c = h("span", { class: "crumb symbol", text: sym.name, title: "Show symbols in this file" });
+      c.addEventListener("click", () => showBreadcrumbPicker(c, async () => this.symbolItems(syms, sym)));
       crumbs.push(c);
     }
     this.breadcrumb.replaceChildren(...crumbs);
+  }
+
+  /** Folders first, then files; the entry on the way to the open file is pre-selected. */
+  private async folderItems(dir: string, onPath: string, openFile: string): Promise<PickerItem[]> {
+    const entries = (await api.readDir(dir)).filter((e) => e.name !== ".git");
+    entries.sort((a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    return entries.map((e) =>
+      e.is_dir
+        ? { label: e.name, icon: fileIcon(e.name, { isDir: true }), current: samePath(e.path, onPath), children: () => this.folderItems(e.path, openFile, openFile) }
+        : { label: e.name, icon: fileIcon(e.name), current: samePath(e.path, openFile) || samePath(e.path, onPath), onPick: () => editors.open(e.path) },
+    );
+  }
+
+  private symbolItems(syms: Sym[], current: Sym | undefined): PickerItem[] {
+    return syms.map((s) => ({
+      label: s.name,
+      icon: h("span", { class: `bc-kind kind-${s.kind}`, text: kindBadge[s.kind] ?? "•", title: s.kind }),
+      detail: `:${s.line}`,
+      current: s === current,
+      onPick: () => {
+        const ed = editors.editor;
+        ed.revealLineInCenter(s.line);
+        ed.setPosition({ lineNumber: s.line, column: s.column });
+        ed.focus();
+      },
+    }));
   }
 
   async pickLanguage() {
