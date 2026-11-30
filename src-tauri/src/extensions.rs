@@ -108,7 +108,7 @@ fn installed(root: &Path) -> Vec<ExtensionInfo> {
         .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| read_extension(&e.path()))
         .collect();
-    list.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
+    list.sort_by_key(|e| e.display_name.to_lowercase());
     list
 }
 

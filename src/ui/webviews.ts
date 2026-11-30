@@ -1,7 +1,7 @@
 // Extension webviews: iframes on the `taara-webview` scheme (src-tauri/src/webview.rs),
 // with VS Code's theme variables and acquireVsCodeApi() provided by a bootstrap script.
 import { invoke } from "@tauri-apps/api/core";
-import { allThemes, themeColors } from "../themes";
+import { currentThemeInfo, themeColors } from "../themes";
 import { settings } from "../settings";
 import { h } from "./dom";
 
@@ -159,7 +159,8 @@ const DEFAULTS: Record<string, [string, string]> = {
 };
 
 function themeKindClass(): { kind: string; light: boolean } {
-  const ui = allThemes().find((t) => t.id === settings.theme)?.uiTheme ?? "vs-dark";
+  // Not settings.theme: it is updated only after the theme listeners (this refresh) ran.
+  const ui = currentThemeInfo().uiTheme;
   if (ui === "vs") return { kind: "vscode-light", light: true };
   if (ui === "hc-black") return { kind: "vscode-dark vscode-high-contrast", light: false };
   if (ui === "hc-light") return { kind: "vscode-light vscode-high-contrast-light", light: true };
@@ -183,7 +184,7 @@ export function webviewTheme() {
     "--vscode-editor-font-weight": "normal",
     "--vscode-editor-font-size": `${settings.fontSize}px`,
   });
-  return { vars, kind, id: settings.theme };
+  return { vars, kind, id: currentThemeInfo().id };
 }
 
 /** VS Code's default webview styles (the page's own CSS comes after and wins). */

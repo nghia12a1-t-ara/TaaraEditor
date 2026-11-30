@@ -334,6 +334,21 @@ function applyCss(uiTheme: UiTheme, colors: Record<string, string>) {
     if (!colors["editorGroupHeader.tabsBackground"]) vars["tabs-bg"] = vars["sidebar-bg"];
     if (!colors["tab.inactiveBackground"]) vars["tab-bg"] = shade(colors["editor.background"], dark ? 0.07 : -0.07);
   }
+  // Like VS Code, derive "inactive" colors from the theme's own foregrounds when the theme
+  // doesn't define them (light themes would otherwise get white icons on a light bar).
+  const withAlpha = (color: string, alpha: string) => {
+    const c = hex6(color);
+    return c ? `#${c}${alpha}` : color;
+  };
+  if (colors["activityBar.foreground"] && !colors["activityBar.inactiveForeground"]) vars["activitybar-inactive"] = withAlpha(colors["activityBar.foreground"], "99");
+  if (!colors["tab.inactiveForeground"]) {
+    const fg = colors["tab.activeForeground"] ?? colors["foreground"] ?? colors["editor.foreground"];
+    if (fg) vars["tab-fg"] = withAlpha(fg, "B3");
+  }
+  if (!colors["descriptionForeground"]) {
+    const fg = colors["foreground"] ?? colors["editor.foreground"];
+    if (fg) vars["fg-muted"] = withAlpha(fg, "B3");
+  }
   for (const [cssVar, keys] of Object.entries(uiMapping)) {
     const key = keys.find((k) => colors[k]);
     if (key) vars[cssVar] = colors[key];
@@ -362,6 +377,12 @@ type Listener = (scopes: string[]) => void;
 const listeners: Listener[] = [];
 let currentScopes: string[] = [];
 let currentColors: Record<string, string> = {};
+let currentTheme: { id: string; uiTheme: UiTheme } = { id: "taara.dark", uiTheme: "vs-dark" };
+
+/** The applied theme (already updated when onThemeScopes listeners run). */
+export function currentThemeInfo() {
+  return currentTheme;
+}
 
 /** VS Code color keys of the active theme (e.g. "terminal.ansiRed"). */
 export function themeColors(): Record<string, string> {
@@ -393,6 +414,7 @@ export async function applyTheme(id: string): Promise<string> {
   applyCss(entry.uiTheme, data.colors);
   currentColors = data.colors;
   currentScopes = scopes;
+  currentTheme = { id: entry.id, uiTheme: entry.uiTheme };
   listeners.forEach((l) => l(scopes));
   return entry.id;
 }

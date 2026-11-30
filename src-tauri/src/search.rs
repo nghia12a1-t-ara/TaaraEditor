@@ -223,7 +223,7 @@ fn run_search(opts: SearchOptions, generation: u64) -> Result<SearchResult, Stri
         return Ok(empty(true));
     }
     let mut files = files.into_inner().unwrap();
-    files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    files.sort_by_key(|f| f.path.to_lowercase());
     let total = total.into_inner();
     Ok(SearchResult { files, total, truncated: total >= max, cancelled: false })
 }

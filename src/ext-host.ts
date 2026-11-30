@@ -12,7 +12,7 @@ import { editors, type Doc, type ExtraTab } from "./editor-manager";
 import { h } from "./ui/dom";
 import { saveSettings, settings } from "./settings";
 import { installedExtensions } from "./extension-host";
-import { allThemes } from "./themes";
+import { currentThemeInfo } from "./themes";
 import { allProblems, onProblemsChanged } from "./problems";
 import { notify, progressNotification } from "./ui/notifications";
 import { showInputBox, showQuickPick } from "./ui/quickpick";
@@ -216,7 +216,7 @@ async function listenOnce() {
 }
 
 function themeKind() {
-  const ui = allThemes().find((t) => t.id === settings.theme)?.uiTheme ?? "vs-dark";
+  const ui = currentThemeInfo().uiTheme;
   return ui === "vs" ? 1 : ui === "hc-black" ? 3 : ui === "hc-light" ? 4 : 2;
 }
 
