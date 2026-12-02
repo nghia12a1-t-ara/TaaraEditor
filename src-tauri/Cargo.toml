@@ -32,6 +32,9 @@ tokio = { version = "1", features = ["sync", "time", "io-util"] }
 sha2 = "0.10"
 ureq = { version = "2", features = ["json", "proxy-from-env"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# Remote extension host: extensions are copied to SSH hosts as .tar.gz.
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
 
 [target.'cfg(windows)'.dependencies]
 # DPAPI for extension secrets, job objects so extension processes die with their host.

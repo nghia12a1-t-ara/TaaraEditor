@@ -10,6 +10,7 @@ export class LspClient {
   private seq = 0;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void; method: string }>();
   private notifications = new Map<string, Handler>();
+  private requests = new Map<string, (params: any) => unknown>();
   private unlisten: UnlistenFn[] = [];
   private exitHandlers: ((code: number | null) => void)[] = [];
   private logHandler: (line: string) => void = () => {};
@@ -46,6 +47,11 @@ export class LspClient {
 
   onNotification(method: string, h: Handler) {
     this.notifications.set(method, h);
+  }
+
+  /** Answer a server -> client request (the handler's value is the result). */
+  onRequest(method: string, h: (params: any) => unknown) {
+    this.requests.set(method, h);
   }
 
   onExit(h: (code: number | null) => void) {
@@ -90,7 +96,17 @@ export class LspClient {
       if (msg.error) p.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
       else p.resolve(msg.result);
     } else if (msg.id !== undefined) {
-      // Server -> client request: we support none beyond trivial ones.
+      // Server -> client request.
+      const h = this.requests.get(msg.method);
+      if (h) {
+        Promise.resolve()
+          .then(() => h(msg.params))
+          .then(
+            (result) => this.send({ jsonrpc: "2.0", id: msg.id, result: result ?? null }),
+            (e) => this.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(e instanceof Error ? e.message : e) } }),
+          );
+        return;
+      }
       const result = msg.method === "workspace/configuration" ? (msg.params?.items ?? []).map(() => null) : null;
       this.send({ jsonrpc: "2.0", id: msg.id, result });
     } else if (msg.method) {

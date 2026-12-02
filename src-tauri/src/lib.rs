@@ -7,7 +7,9 @@ mod index;
 mod lsp;
 mod marketplace;
 mod pty;
+mod copilot;
 mod remote;
+mod remote_host;
 mod search;
 mod secrets;
 mod settings;
@@ -107,6 +109,12 @@ pub fn run() {
             remote::ssh_shell_write,
             remote::ssh_shell_resize,
             remote::ssh_shell_close,
+            remote_host::ssh_host_prepare,
+            copilot::copilot_find,
+            copilot::copilot_install,
+            remote_host::ssh_proc_start,
+            remote_host::ssh_proc_write,
+            remote_host::ssh_proc_kill,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
@@ -118,6 +126,7 @@ pub fn run() {
             exthost::open_external,
             webview::webview_set_html,
             webview::webview_dispose,
+            webview::webview_set_remote,
             secrets::secret_get,
             secrets::secret_set,
             secrets::secret_delete,

@@ -201,10 +201,23 @@ function setFolders(folders) {
   state.workspaceFolders = (folders || []).map((f, index) => ({ uri: T.Uri.file(f.path), name: f.name ?? path.basename(f.path), index }));
 }
 
+/** New folder list: fires onDidChangeWorkspaceFolders when something changed. */
+function applyFolders(folders) {
+  const before = state.workspaceFolders;
+  setFolders(folders);
+  const added = state.workspaceFolders.filter((f) => !before.some((b) => b.uri.fsPath === f.uri.fsPath));
+  const removed = before.filter((b) => !state.workspaceFolders.some((f) => f.uri.fsPath === b.uri.fsPath));
+  if (!added.length && !removed.length) return;
+  emitters.folders.fire({ added, removed });
+  if (added.length) checkWorkspaceContains();
+}
+
 rpc.handle("init", async (a) => {
   state.storage = a.storage;
   state.env = a.env || {};
   state.config = a.config || {};
+  state.workspaceConfig = a.workspaceConfig || {};
+  state.workspaceFile = a.workspaceFile || null;
   state.colorThemeKind = a.colorThemeKind ?? 2;
   Object.assign(state.configDefaults, a.configDefaults || {});
   setFolders(a.folders);
@@ -360,23 +373,19 @@ rpc.on("editors", ({ active, editors, kind }) => {
   }
 });
 
-rpc.on("config.changed", ({ values }) => {
+rpc.on("config.changed", ({ values, scope }) => {
   const changed = Object.keys(values || {});
+  const store = scope === "workspace" ? state.workspaceConfig : state.config;
   for (const k of changed) {
-    if (values[k] === null) delete state.config[k];
-    else state.config[k] = values[k];
+    if (values[k] === null) delete store[k];
+    else store[k] = values[k];
   }
   emitters.config.fire({
     affectsConfiguration: (section) => changed.some((k) => k === section || k.startsWith(section + ".") || section.startsWith(k + ".")),
   });
 });
 
-rpc.on("workspace.folders", ({ folders }) => {
-  const before = state.workspaceFolders;
-  setFolders(folders);
-  emitters.folders.fire({ added: state.workspaceFolders.filter((f) => !before.some((b) => b.uri.fsPath === f.uri.fsPath)), removed: before.filter((b) => !state.workspaceFolders.some((f) => f.uri.fsPath === b.uri.fsPath)) });
-  checkWorkspaceContains();
-});
+rpc.on("workspace.folders", ({ folders }) => applyFolders(folders));
 
 rpc.on("diagnostics", ({ key, diagnostics }) => {
   if (diagnostics?.length) state.uiDiagnostics.set(key, diagnostics);
@@ -400,4 +409,5 @@ process.on("uncaughtException", (e) => console.error("[exthost] uncaught excepti
 process.on("unhandledRejection", (e) => console.error("[exthost] unhandled rejection:", e));
 
 module.exports = { activateExtension, activateByEvent };
+state.applyFolders = applyFolders; // used by workspace.updateWorkspaceFolders (api.js)
 console.error(`[exthost] Taara extension host ready (Node ${process.version}, pid ${process.pid})`);

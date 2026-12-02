@@ -290,6 +290,10 @@ const state = {
   workspaceFolders: [],
   /** Flat user settings, e.g. { "claudeCode.useTerminal": true } */
   config: {},
+  /** Flat workspace settings (.code-workspace "settings" or .vscode/settings.json); override `config`. */
+  workspaceConfig: {},
+  /** Key of the open .code-workspace file, if any. */
+  workspaceFile: null,
   /** Flat defaults from extension manifests + Taara's editor settings */
   configDefaults: {},
   /** Diagnostics reported by Taara (clangd, build): key -> [{ range, message, severity, source, code }] */

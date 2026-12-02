@@ -3,7 +3,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { ask, message, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { monaco } from "./monaco-setup";
-import { api, basename, errorMessage, relativePath } from "./api";
+import { api, basename, errorMessage, relativePath, samePath } from "./api";
+import { applyWorkspaceFile, closeWorkspace, isWorkspaceFile, setWorkspaceFolders, workspaceFolders, workspaceName } from "./workspace";
 import { addRecentFolder, loadSettings, saveSettings, settings } from "./settings";
 import { allThemes, applyTheme, onThemeScopes } from "./themes";
 import { BUILTIN_ICON_THEME, NO_ICON_THEME, allIconThemes, applyIconTheme, refreshFileIcons } from "./file-icons";
@@ -32,6 +33,7 @@ import { buildAndFlash, configureTasks, describeConfig, onBuildStatus, runTask, 
 import { installEolMarkers } from "./eol-markers";
 import { checkForUpdates, initUpdater, onUpdateState, promptInstall, type UpdateState } from "./updater";
 import { showOnboarding } from "./ui/onboarding";
+import { copilotFoldersChanged, copilotMenu, copilotSignIn, copilotSignOut, initCopilot, setCopilotEnabled } from "./copilot";
 import { extHostFoldersChanged, extHostThemeChanged, handleExtensionKey, refreshWebviewThemes, initExtensionHost, onExtHostStatus, restartExtensionHost, showExtensionHostLog, startExtensionHost, stopExtensionHost } from "./ext-host";
 import wordWrapIcon from "./icons/word-wrap.svg?url";
 import showAllIcon from "./icons/show_all_char.svg?url";
@@ -71,7 +73,14 @@ function editorAction(id: string) {
 
 // ------------------------------------------------------------------ views
 
-const explorer = new Explorer({ openFolder: () => exec("file.openFolder") });
+const explorer = new Explorer({
+  openFolder: () => exec("file.openFolder"),
+  addFolder: () => addFolderToWorkspace(),
+  removeFolder: async (f) => {
+    await setWorkspaceFolders(workspaceFolders().filter((x) => !samePath(x, f)));
+    await workspaceFoldersChanged();
+  },
+});
 const searchView = new SearchView();
 const extensionsView = new ExtensionsView({ reload: () => reloadWindow(), codeChanged: () => restartExtensionHost(), pickTheme: () => pickTheme(), pickIconTheme: () => pickIconTheme() });
 const debugActions = {
@@ -526,20 +535,24 @@ function updateRemoteStatus() {
   }
 }
 
+/** Open a folder, or a multi-root `.code-workspace` file. */
 async function openFolder(path?: string, reveal = true) {
-  const folder = path ?? ((await openDialog({ directory: true, title: "Open Folder" })) as string | null);
+  let folder = path ?? ((await openDialog({ directory: true, title: "Open Folder" })) as string | null);
   if (!folder) return;
+  const recent = folder;
   try {
+    if (isWorkspaceFile(folder)) folder = (await applyWorkspaceFile(folder))[0];
     await api.readDir(folder);
   } catch (e) {
-    message(`Cannot open folder ${folder}\n\n${errorMessage(e)}`, { title: "Taara Editor", kind: "error" });
+    message(`Cannot open ${folder}\n\n${errorMessage(e)}`, { title: "Taara Editor", kind: "error" });
     // A remote host may just be offline: keep it in the recent list.
-    if (!isRemote(folder)) settings.recentFolders = settings.recentFolders.filter((p) => p !== folder);
+    if (!isRemote(recent)) settings.recentFolders = settings.recentFolders.filter((p) => p !== recent);
     updateRemoteStatus();
     return;
   }
+  if (!isWorkspaceFile(recent)) closeWorkspace();
   settings.session.folder = folder;
-  addRecentFolder(folder);
+  addRecentFolder(recent);
   saveSettings();
   updateRemoteStatus();
   await explorer.setRoot(folder);
@@ -551,11 +564,40 @@ async function openFolder(path?: string, reveal = true) {
   renderWelcome();
   statusBar.render();
   extHostFoldersChanged();
+  copilotFoldersChanged();
+}
+
+/** The folders of the window changed (extension, Add / Remove Folder). */
+async function workspaceFoldersChanged() {
+  await explorer.setRoot(settings.session.folder);
+  updateTitle();
+  extHostFoldersChanged();
+  copilotFoldersChanged();
+}
+
+async function addFolderToWorkspace() {
+  const label = activeRemoteLabel();
+  let picked: string | null = null;
+  if (label) {
+    const conn = connections().find((c) => c.label === label);
+    const p = await pickRemoteFolder(label, conn?.home ?? "/", `Add Folder to Workspace (${label})`, false);
+    if (p && p !== "local") picked = remotePath(label, p);
+  } else picked = (await openDialog({ directory: true, title: "Add Folder to Workspace" })) as string | null;
+  if (!picked) return;
+  if (!settings.session.folder) return openFolder(picked);
+  await setWorkspaceFolders([...workspaceFolders().filter((f) => !samePath(f, picked!)), picked]);
+  await workspaceFoldersChanged();
+}
+
+async function openWorkspaceFromFile() {
+  const picked = (await openDialog({ title: "Open Workspace from File", filters: [{ name: "Code Workspace", extensions: ["code-workspace"] }] })) as string | null;
+  if (picked) await openFolder(picked);
 }
 
 async function closeFolder() {
   if (!(await editors.closeAll())) return;
   settings.session.folder = null;
+  closeWorkspace();
   saveSettings();
   await explorer.setRoot(null);
   indexWorkspace();
@@ -727,7 +769,9 @@ function updateTitle() {
   const doc = editors.active;
   const parts = [];
   if (doc) parts.push((editors.isDirty(doc) ? "● " : "") + doc.title);
-  if (settings.session.folder) parts.push(basename(settings.session.folder));
+  const ws = workspaceName();
+  if (ws) parts.push(`${ws} (Workspace)`);
+  else if (settings.session.folder) parts.push(basename(settings.session.folder));
   parts.push("Taara Editor");
   appWindow.setTitle(parts.join(" - ")).catch(() => {});
 }
@@ -745,6 +789,13 @@ function registerCommands() {
   command("file.open", "File: Open File...", "Ctrl+O", openFiles);
   command("file.openFolder", "File: Open Folder...", "Ctrl+Shift+O", () => openFolderDialog());
   command("file.closeFolder", "File: Close Folder", undefined, closeFolder);
+  command("copilot.signIn", "GitHub Copilot: Sign In", undefined, () => copilotSignIn());
+  command("copilot.signOut", "GitHub Copilot: Sign Out", undefined, () => copilotSignOut());
+  command("copilot.enable", "GitHub Copilot: Enable Inline Suggestions", undefined, () => setCopilotEnabled(true));
+  command("copilot.disable", "GitHub Copilot: Disable Inline Suggestions", undefined, () => setCopilotEnabled(false));
+  command("copilot.menu", "GitHub Copilot: Show Status Menu", undefined, () => copilotMenu());
+  command("file.openWorkspace", "File: Open Workspace from File...", undefined, openWorkspaceFromFile);
+  command("file.addFolderToWorkspace", "Workspaces: Add Folder to Workspace...", undefined, addFolderToWorkspace);
   command("remote.connect", "Remote-SSH: Connect to Host...", undefined, remoteConnect);
   command("remote.close", "Remote-SSH: Close Remote Connection", undefined, remoteClose);
   command("remote.menu", "Remote-SSH: Show Remote Menu", undefined, remoteMenu);
@@ -894,6 +945,7 @@ function buildMenuBar() {
         item("file.new"),
         item("file.open"),
         item("file.openFolder"),
+        item("file.openWorkspace", "Open Workspace from File..."),
         item("remote.connect", "Open Remote Folder (SSH)..."),
         {
           label: "Open Recent",
@@ -902,6 +954,7 @@ function buildMenuBar() {
               ? [...settings.recentFolders.map((p) => ({ label: p, action: () => openFolder(p) })), "-", { label: "Clear Recently Opened", action: () => ((settings.recentFolders = []), saveSettings(), renderWelcome()) }]
               : [{ label: "(empty)", disabled: true }],
         },
+        item("file.addFolderToWorkspace", "Add Folder to Workspace...", { disabled: !settings.session.folder }),
         "-",
         item("file.save", undefined, { disabled: !editors.active }),
         item("file.saveAs", undefined, { disabled: !editors.active }),
@@ -1209,6 +1262,7 @@ async function main() {
   createDebugToolbar($("editor-area"), debugActions);
   terminal = new TerminalPanel($("panel"), $("panel-sash"));
   terminal.onDebugCommand = (cmd) => dbg.consoleCommand(cmd);
+  initCopilot({ statusBar, terminal });
   initExtensionHost({
     statusBar,
     terminal,
@@ -1227,6 +1281,7 @@ async function main() {
     },
     taaraCommandIds: () => [...commands.keys()].filter((id) => !extCommandIds.has(id)),
     openFolder: (path) => openFolder(path),
+    workspaceFoldersChanged: () => workspaceFoldersChanged(),
     reloadWindow: () => reloadWindow(),
     addSidebarView,
     removeSidebarView,
@@ -1265,8 +1320,8 @@ async function main() {
   editors.on("docs", () => saveSession());
 
   // Restore the previous session.
-  const { folder, openFiles, activeFile } = settings.session;
-  if (folder) await openFolder(folder, false).catch(() => {});
+  const { folder, openFiles, activeFile, workspaceFile } = settings.session;
+  if (folder) await openFolder(workspaceFile ?? folder, false).catch(() => {});
   else explorer.render();
   for (const f of openFiles) await editors.open(f, { focus: false }).catch(() => {});
   if (activeFile) {

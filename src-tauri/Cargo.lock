@@ -4859,6 +4859,7 @@ name = "taara-editor"
 version = "0.2.0"
 dependencies = [
  "encoding_rs",
+ "flate2",
  "globset",
  "ignore",
  "portable-pty",
@@ -4868,6 +4869,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

@@ -22,7 +22,7 @@ Help → Welcome Tour.
 |------|--------------|
 | Editing | Monaco: multi-cursor, find/replace with regex, folding, bracket colorization, minimap, sticky scroll, word-based completion |
 | Files | Open file/folder, tabs (drag to reorder, middle-click to close), dirty markers, Save/Save As/Save All, encodings (UTF-8, UTF-8 BOM, UTF-16 LE/BE, Windows-1252), CRLF/LF |
-| Explorer | Lazy file tree, new file/folder, rename, copy path, reveal active file |
+| Explorer | Lazy file tree, new file/folder, rename, copy path, reveal active file. **Multi-root workspaces**: open a VS Code `.code-workspace` file (File → Open Workspace from File…, also from extensions), Add / Remove Folder to Workspace, workspace settings |
 | Search | VS Code-style Search view: regex / case / whole word, **Replace** (preserve case, `$1` groups, live preview, per match / per file / all), files to include / exclude globs, open-editors-only, `.gitignore` toggle, searches unsaved editor content, parallel and cancellable. Quick Open (Ctrl+P) |
 | Code navigation | Workspace symbol index in Rust (incremental, parallel): Go to Definition / Peek (F12, Ctrl+Click) for functions, prototypes, macros, enum members, typedefs, globals and struct fields; definition → declaration jump; `#include` navigation; Find All References (Shift+F12); Go to Symbol in Workspace (Ctrl+T) and in File (Ctrl+R); Function List; clickable breadcrumb (a folder lists its folders and files, expandable in place; the file or symbol lists the file's symbols; type to filter) |
 | C/C++ IntelliSense | **clangd** (LSP): semantic completion, hover, signature help, errors as you type (with a problems counter), Format Document (Shift+Alt+F), precise definition/references. One-click install of the official clangd (SHA-256 verified). Works without `compile_commands.json`: detects the STM32 device (`-DSTM32F407xx` → Cortex-M4), HAL/LL defines, include folders and the ARM GCC system headers from Makefile / CubeIDE / Keil / **EIDE** projects |
@@ -31,6 +31,7 @@ Help → Welcome Tour.
 | Remote SSH | Built in (pure Rust, `russh`): **⇄** status-bar button or File → Open Remote Folder (SSH). Hosts from `~/.ssh/config` and recently used hosts; **paste a full command** (`ssh -p 50579 -i ~/.ssh/id_work user@host`, also `-l`, `-o Port=/User=/IdentityFile=`, `user@host:port`, `ssh://user@host:port`) and it is parsed into user / host / port / key, then a **folder browser on the host** picks the folder to open (type a path, Tab / Enter to go into a folder, Backspace to go up). While working remotely, File → Open Folder (Ctrl+Shift+O) browses the host by default, with a **Local…** button for a folder on this computer; auth via Windows ssh-agent, `~/.ssh/id_*` keys (ed25519 / ECDSA / RSA, passphrase prompt) or password; `~/.ssh/known_hosts` checked like OpenSSH (fingerprint prompt for new hosts, connection refused when a host key changed). Remote folder in the Explorer over SFTP, edit and save remote files, Search (grep on the host), Quick Open (find on the host), terminal = shell on the host, session restored on restart. Passwords are never stored |
 | Debugging | **Run and Debug** view (Ctrl+Shift+D) and Debug menu, like VS Code: F5 builds, starts the GDB server (**ST-LINK_gdbserver** from STM32CubeIDE/CubeProgrammer, or OpenOCD), loads the program and stops at `main()`; or `"server": "none"` to attach to any GDB server (J-Link, pyOCD, QEMU, Renode…). Breakpoints in the gutter / F9 (saved per project, follow edits), F10 / F11 / Shift+F11 / F6 / Shift+F5 / Ctrl+Shift+F5, floating debug toolbar, Variables (expandable structs and pointers, double-click to edit), Watch, Call Stack, hover values, Debug Console for GDB commands. Uses `arm-none-eabi-gdb` from EIDE, CubeIDE or PATH |
 | Git | **Source Control** view (Ctrl+Shift+G) with a change-count badge: staged / changes / merge conflicts, stage / unstage / discard per file or all, commit (Ctrl+Enter, smart commit, amend), pull / push (publishes new branches) / sync / fetch, side-by-side **diff viewer**. Editor gutter shows added / modified / deleted lines while you type; Explorer colors files by status (M / U / A / D); branch and ahead/behind in the status bar (click to checkout or create a branch). Uses your installed git, so its config, hooks and credentials apply |
+| GitHub Copilot | Inline suggestions (ghost text, Tab to accept, Ctrl+→ word by word) through GitHub's official **Copilot Language Server** (`@github/copilot-language-server` from npm, sha512 verified, run with Node.js). Enable from the **✦ Copilot** status-bar item or "GitHub Copilot: Enable Inline Suggestions"; sign in with GitHub's device code flow. Works for local and remote (SSH) files |
 | Languages | C/C++, ASM, linker scripts, Makefile, CMake, Python, Rust, JSON, YAML, XML, Markdown, shell… plus anything installed from a `.vsix` |
 | Themes | Dark, Light, Monokai, Khaki, plus any VS Code color theme or file icon theme (File → Preferences → File Icon Theme) from a `.vsix` |
 | Extensions | Search and install from the [Open VSX](https://open-vsx.org) marketplace (Ctrl+Shift+X), or install a local `.vsix` (button, drag & drop, double-click). Uses the extension's themes, grammars, languages and snippets |
@@ -167,6 +168,8 @@ TaaraEditor/
     ├── src/pty.rs              # Terminal sessions (ConPTY via portable-pty), task runner
     ├── src/tasks.rs            # Build / clean / flash command detection, flash tools, artifacts
     ├── src/remote.rs           # Remote SSH: ssh_config, auth, known_hosts, SFTP, exec, remote shells
+    ├── src/remote_host.rs      # Remote extension host: Node.js / scripts / extensions on the SSH host
+    ├── src/copilot.rs          # GitHub Copilot language server install (npm, sha512 verified)
     ├── src/debug.rs            # Process bridge for GDB/MI and GDB servers, debug tool detection
     ├── src/git.rs              # git status (porcelain v2), git commands, file contents at HEAD / index
     ├── src/extensions.rs       # .vsix install/uninstall/list, package.nls.json resolution
@@ -193,7 +196,7 @@ Extensions follow VS Code's own format. A `.vsix` is unpacked as is, and `packag
 | `vscode.diff` (diff tabs with `editor/title` buttons such as Accept / Reject), decorations, `environmentVariableCollection` for terminals | ✅ extension host |
 | Other `menus`, tree views, custom editors, debug adapters, notebooks | ⏳ |
 | Web-only extensions (`browser` entry point) | ✗ |
-| VS Code Remote extensions (Remote-SSH, Open Remote - SSH) | ✗ rely on VS Code's remote server architecture; use Taara's built-in Remote SSH instead |
+| VS Code Remote extensions (Remote-SSH, Open Remote - SSH) | ✗ rely on VS Code's remote server architecture; use Taara's built-in Remote SSH instead (extensions then run on the host, see below) |
 | Marketplace (Open VSX): search, categories, platform-specific builds (win32-x64), SHA-256 verified download | ✅ |
 
 ### Extension host
@@ -237,6 +240,23 @@ extension can't freeze the editor. The host starts only when an enabled extensio
   drag it back (or Ctrl+\ again) to merge. The right group has its own editor, the status bar and
   commands follow the group you click into, and extensions see both as visible editors. Panels
   opened with `ViewColumn.Beside` go to the right group. Webviews are never reloaded when they move.
+- **Remote (SSH) folders**: like VS Code Remote-SSH, the extension host runs **on the SSH host**, so
+  extensions see the host's files, tools and processes. On connect Taara copies to
+  `~/.taara-server/` on the host: Node.js 22 for Linux when the host has no Node.js 18+ (downloaded
+  on this PC from nodejs.org, SHA-256 verified, so the host needs no internet access), the
+  extension host scripts, and each extension (the Linux build from Open VSX for platform-specific
+  extensions, otherwise a copy). Paths are translated between `ssh://host/path` and the host's
+  `/path`; webview resources come from the local copy of the extension or over SFTP; terminals
+  and dialogs of extensions work on the host. Linux hosts (x64 / arm64) only.
+- **Multi-root workspaces**: `workspace.workspaceFile`, `updateWorkspaceFolders` and
+  `ConfigurationTarget.Workspace` (written into the `.code-workspace` file, or the folder's
+  `.vscode/settings.json`) work; opening another workspace restarts the host like VS Code reloads
+  the window.
+- **Shell integration** for extension terminals on SSH hosts: `terminal.shellIntegration.executeCommand`
+  streams the command's output (`execution.read()`) and reports its exit code
+  (`onDidEndTerminalShellExecution`).
+- Chat participants and language model tools (`vscode.chat`, `vscode.lm`) are accepted but there is
+  no chat UI; the value types (`LanguageModelTextPart`, `LanguageModelToolResult`...) exist.
 - View containers of one extension that share a title and icon (Claude Code's chat and sessions,
   which VS Code splits between its two sidebars) get one activity bar entry with collapsible
   sections.

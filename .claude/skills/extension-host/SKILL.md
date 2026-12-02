@@ -73,3 +73,19 @@ Node.js process  <── proc_start (debug.rs: line bridge, job object kills the
 - `environmentVariableCollection` (CLAUDE_CODE_SSE_PORT) is applied to new terminals; the IDE
   lock file in `~/.claude/ide/` names "Taara Editor".
 - Folder trust prompts and sign-in come from Claude itself; Taara only renders the dialogs.
+
+## Remote (SSH) host
+
+- A remote folder (`ssh://<label>/...`) runs the host **on the SSH host**: `ssh_host_prepare`
+  (src-tauri/src/remote_host.rs) copies Node.js / the exthost scripts / extensions to
+  `~/.taara-server/`, then `ssh_proc_start` runs it over an exec channel (ids >= 2^30, same
+  `proc://` events). `hostMode` in ext-host.ts restarts the host when local <-> remote or the
+  `.code-workspace` changes.
+- Paths: `toHost` strips `ssh://<label>` from every outgoing string; `fromHost` adds it back only
+  to fields in `PATH_KEYS` that start with `/`. A new message field holding a path must use one of
+  those names (or be added there), never a bare string array.
+- Webview resources: `webview_set_remote` maps remote extension folders to their local copies;
+  other remote `localResourceRoots` are read over SFTP.
+- Shell integration: terminal-panel.ts installs `__taara_exec` (OSC 633 C/D markers) in remote
+  shells; `terminal.exec` / `terminal.execStart|Data|End` carry it to api.js.
+- Testing needs a reachable Linux SSH host; the test user types the password in the test window.

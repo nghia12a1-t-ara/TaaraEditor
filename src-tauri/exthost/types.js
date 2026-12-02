@@ -650,7 +650,108 @@ class TerminalLink {
   }
 }
 
-class LanguageModelChatMessage {}
+// Language model / chat value types: Taara has no chat UI, but extensions build
+// these objects for their tools and participants (e.g. at activation).
+class LanguageModelTextPart {
+  constructor(value) {
+    this.value = value;
+  }
+}
+class LanguageModelDataPart {
+  constructor(data, mimeType) {
+    this.data = data;
+    this.mimeType = mimeType;
+  }
+  static json(value, mime = "text/x-json") {
+    return new LanguageModelDataPart(Buffer.from(JSON.stringify(value)), mime);
+  }
+  static text(value, mime = "text/plain") {
+    return new LanguageModelDataPart(Buffer.from(String(value)), mime);
+  }
+  static image(data, mime) {
+    return new LanguageModelDataPart(data, mime);
+  }
+}
+class LanguageModelPromptTsxPart {
+  constructor(value) {
+    this.value = value;
+  }
+}
+class LanguageModelToolCallPart {
+  constructor(callId, name, input) {
+    this.callId = callId;
+    this.name = name;
+    this.input = input;
+  }
+}
+class LanguageModelToolResultPart {
+  constructor(callId, content) {
+    this.callId = callId;
+    this.content = content;
+  }
+}
+class LanguageModelToolResult {
+  constructor(content) {
+    this.content = content;
+  }
+}
+class LanguageModelChatMessage {
+  constructor(role, content, name) {
+    this.role = role;
+    this.content = typeof content === "string" ? [new LanguageModelTextPart(content)] : content ?? [];
+    this.name = name;
+  }
+  static User(content, name) {
+    return new LanguageModelChatMessage(1, content, name);
+  }
+  static Assistant(content, name) {
+    return new LanguageModelChatMessage(2, content, name);
+  }
+}
+class LanguageModelError extends Error {
+  static NotFound(m) {
+    return Object.assign(new LanguageModelError(m), { code: "NotFound" });
+  }
+  static NoPermissions(m) {
+    return Object.assign(new LanguageModelError(m), { code: "NoPermissions" });
+  }
+  static Blocked(m) {
+    return Object.assign(new LanguageModelError(m), { code: "Blocked" });
+  }
+}
+class ChatResponseMarkdownPart {
+  constructor(value) {
+    this.value = typeof value === "string" ? new MarkdownString(value) : value;
+  }
+}
+class ChatResponseProgressPart {
+  constructor(value) {
+    this.value = value;
+  }
+}
+class ChatResponseReferencePart {
+  constructor(value, iconPath) {
+    this.value = value;
+    this.iconPath = iconPath;
+  }
+}
+class ChatResponseFileTreePart {
+  constructor(value, baseUri) {
+    this.value = value;
+    this.baseUri = baseUri;
+  }
+}
+class ChatResponseAnchorPart {
+  constructor(value, title) {
+    this.value = value;
+    this.title = title;
+  }
+}
+class ChatResponseCommandButtonPart {
+  constructor(value) {
+    this.value = value;
+  }
+}
 
 // ------------------------------------------------------------------ enums
 
@@ -746,5 +847,18 @@ module.exports = {
   NotebookEdit,
   TerminalLink,
   LanguageModelChatMessage,
+  LanguageModelTextPart,
+  LanguageModelDataPart,
+  LanguageModelPromptTsxPart,
+  LanguageModelToolCallPart,
+  LanguageModelToolResultPart,
+  LanguageModelToolResult,
+  LanguageModelError,
+  ChatResponseMarkdownPart,
+  ChatResponseProgressPart,
+  ChatResponseReferencePart,
+  ChatResponseFileTreePart,
+  ChatResponseAnchorPart,
+  ChatResponseCommandButtonPart,
   ...enums,
 };

@@ -152,7 +152,7 @@ pub fn ssh_hosts() -> Vec<HostConfig> {
 
 // ------------------------------------------------------------------ connection
 
-struct Client {
+pub(crate) struct Client {
     host: String,
     port: u16,
     accept_new_key: bool,
@@ -192,9 +192,9 @@ impl client::Handler for Client {
     }
 }
 
-struct Conn {
-    handle: Handle<Client>,
-    sftp: SftpSession,
+pub(crate) struct Conn {
+    pub(crate) handle: Handle<Client>,
+    pub(crate) sftp: SftpSession,
 }
 
 struct Shell {
@@ -205,7 +205,15 @@ struct Shell {
 pub struct RemoteState {
     conns: Mutex<HashMap<u32, Arc<Conn>>>,
     shells: Mutex<HashMap<u32, Shell>>,
+    /// Remote processes with a line bridge (the remote extension host), see remote_host.rs.
+    pub(crate) procs: Mutex<HashMap<u32, russh::ChannelWriteHalf<client::Msg>>>,
     next_id: AtomicU32,
+}
+
+impl RemoteState {
+    pub(crate) fn new_id(&self) -> u32 {
+        self.next_id.fetch_add(1, Ordering::SeqCst) + 1
+    }
 }
 
 #[derive(Serialize)]
@@ -223,7 +231,7 @@ fn default_identity_files() -> Vec<String> {
     ["id_ed25519", "id_ecdsa", "id_rsa"].iter().map(|n| h.join(".ssh").join(n).to_string_lossy().into_owned()).collect()
 }
 
-fn s<T: AsRef<[u8]>>(v: T) -> String {
+pub(crate) fn s<T: AsRef<[u8]>>(v: T) -> String {
     String::from_utf8_lossy(v.as_ref()).into_owned()
 }
 
@@ -323,13 +331,13 @@ pub async fn ssh_connect(
     let sftp = SftpSession::new(channel.into_stream()).await.map_err(|e| format!("CONNECT|SFTP: {e}"))?;
     let home = sftp.canonicalize(".").await.map(s).unwrap_or_else(|_| "/".into());
 
-    let id = state.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+    let id = state.new_id();
     let label = target.clone();
     state.conns.lock().await.insert(id, Arc::new(Conn { handle, sftp }));
     Ok(ConnectInfo { id, label, user, host: cfg.hostname, home, auth })
 }
 
-async fn conn(state: &RemoteState, id: u32) -> Result<Arc<Conn>, String> {
+pub(crate) async fn conn(state: &RemoteState, id: u32) -> Result<Arc<Conn>, String> {
     state.conns.lock().await.get(&id).cloned().ok_or_else(|| "The SSH connection was closed".to_string())
 }
 
@@ -439,6 +447,10 @@ pub struct ExecResult {
 #[tauri::command]
 pub async fn ssh_exec(state: tauri::State<'_, Arc<RemoteState>>, id: u32, command: String) -> Result<ExecResult, String> {
     let c = conn(&state, id).await?;
+    exec_on(&c, command).await
+}
+
+pub(crate) async fn exec_on(c: &Conn, command: String) -> Result<ExecResult, String> {
     let mut channel = c.handle.channel_open_session().await.map_err(|e| e.to_string())?;
     channel.exec(true, command).await.map_err(|e| e.to_string())?;
     let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
@@ -467,21 +479,39 @@ struct ShellExit {
 
 /// Interactive remote shell in a PTY; output arrives as `ssh://data` events.
 #[tauri::command]
-pub async fn ssh_shell_open(app: AppHandle, state: tauri::State<'_, Arc<RemoteState>>, id: u32, cols: u32, rows: u32, cwd: Option<String>) -> Result<u32, String> {
+#[allow(clippy::too_many_arguments)]
+pub async fn ssh_shell_open(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<RemoteState>>,
+    id: u32,
+    cols: u32,
+    rows: u32,
+    cwd: Option<String>,
+    env: Option<HashMap<String, Option<String>>>,
+) -> Result<u32, String> {
     let c = conn(&state, id).await?;
     let channel = c.handle.channel_open_session().await.map_err(|e| e.to_string())?;
     channel.request_pty(false, "xterm-256color", cols, rows, 0, 0, &[]).await.map_err(|e| e.to_string())?;
+    // Variables from extensions (environmentVariableCollection, createTerminal({ env })).
+    let mut exports = String::new();
+    for (k, v) in env.unwrap_or_default() {
+        if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        match v {
+            Some(v) => exports.push_str(&format!("export {k}={}; ", sh_quote(&v))),
+            None => exports.push_str(&format!("unset {k}; ")),
+        }
+    }
     match cwd {
         // Start the login shell in the workspace folder.
-        Some(dir) => {
-            let quoted = format!("'{}'", dir.replace('\'', r"'\''"));
-            channel.exec(true, format!("cd {quoted} 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l")).await
-        }
+        Some(dir) => channel.exec(true, format!("{exports}cd {} 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l", sh_quote(&dir))).await,
+        None if !exports.is_empty() => channel.exec(true, format!("{exports}exec \"${{SHELL:-/bin/sh}}\" -l")).await,
         None => channel.request_shell(true).await,
     }
     .map_err(|e| e.to_string())?;
     let (mut reader, writer) = channel.split();
-    let shell_id = state.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+    let shell_id = state.new_id();
     state.shells.lock().await.insert(shell_id, Shell { writer });
     let state_ref = state.inner().clone();
     tokio::spawn(async move {
@@ -514,6 +544,11 @@ pub async fn ssh_shell_open(app: AppHandle, state: tauri::State<'_, Arc<RemoteSt
         let _ = app.emit("ssh://exit", ShellExit { id: shell_id, code });
     });
     Ok(shell_id)
+}
+
+/// POSIX shell single-quoting.
+pub(crate) fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 #[tauri::command]

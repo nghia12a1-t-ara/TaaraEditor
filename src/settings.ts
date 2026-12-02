@@ -52,8 +52,13 @@ export interface Settings {
   extConfig: Record<string, unknown>;
   /** Run extension code (Node.js extension host). */
   extensionHost: { enabled: boolean; machineId: string };
+  /** GitHub Copilot inline suggestions (copilot.ts). */
+  copilot: { enabled: boolean };
   session: {
     folder: string | null;
+    /** Multi-root workspace: the other folders, and the `.code-workspace` file if any (workspace.ts). */
+    extraFolders: string[];
+    workspaceFile: string | null;
     openFiles: string[];
     activeFile: string | null;
   };
@@ -101,7 +106,8 @@ const defaults: Settings = {
   onboarded: false,
   extConfig: {},
   extensionHost: { enabled: true, machineId: "" },
-  session: { folder: null, openFiles: [], activeFile: null },
+  copilot: { enabled: false },
+  session: { folder: null, extraFolders: [], workspaceFile: null, openFiles: [], activeFile: null },
 };
 
 export const settings: Settings = structuredClone(defaults);
@@ -119,6 +125,7 @@ export async function loadSettings(): Promise<void> {
       settings.remote = { ...defaults.remote, ...(stored.remote ?? {}) };
       settings.extConfig = { ...(stored.extConfig ?? {}) };
       settings.extensionHost = { ...defaults.extensionHost, ...(stored.extensionHost ?? {}) };
+      settings.copilot = { ...defaults.copilot, ...(stored.copilot ?? {}) };
     }
   } catch (e) {
     console.warn("Could not load settings", e);

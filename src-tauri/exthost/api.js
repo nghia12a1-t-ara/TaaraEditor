@@ -69,12 +69,13 @@ function mementoFor(file) {
 // ------------------------------------------------------------------ configuration
 
 function lookup(key) {
+  if (key in state.workspaceConfig) return state.workspaceConfig[key];
   if (key in state.config) return state.config[key];
   if (key in state.configDefaults) return state.configDefaults[key];
   // Assemble an object from dotted children ("a.b.c" for get("a.b")).
   const prefix = key + ".";
   let obj;
-  for (const src of [state.configDefaults, state.config]) {
+  for (const src of [state.configDefaults, state.config, state.workspaceConfig]) {
     for (const [k, v] of Object.entries(src)) {
       if (!k.startsWith(prefix)) continue;
       obj ??= {};
@@ -99,12 +100,17 @@ function getConfiguration(section) {
     },
     inspect(key) {
       const k = full(key);
-      return { key: k, defaultValue: state.configDefaults[k], globalValue: state.config[k], workspaceValue: undefined, workspaceFolderValue: undefined };
+      return { key: k, defaultValue: state.configDefaults[k], globalValue: state.config[k], workspaceValue: state.workspaceConfig[k], workspaceFolderValue: undefined };
     },
-    async update(key, value, _target) {
-      await rpc.request("config.update", { key: full(key), value: value === undefined ? null : value });
-      if (value === undefined) delete state.config[full(key)];
-      else state.config[full(key)] = value;
+    async update(key, value, target) {
+      // true = Global, false = Workspace; undefined: Workspace when a .code-workspace is open
+      // (VS Code's default), else Global (Taara keeps folder-less settings globally).
+      let t = target === true ? 1 : target === false ? 2 : target ?? (state.workspaceFile ? 2 : 1);
+      if (t === 3) t = 2;
+      await rpc.request("config.update", { key: full(key), value: value === undefined ? null : value, target: t });
+      const store = t === 2 ? state.workspaceConfig : state.config;
+      if (value === undefined) delete store[full(key)];
+      else store[full(key)] = value;
     },
   };
   // VS Code also exposes the section's values as properties.
@@ -434,7 +440,8 @@ function createDiagnosticCollection(name) {
 // ------------------------------------------------------------------ webviews
 
 // Webviews are iframes on Taara's `taara-webview` scheme (see src-tauri/src/webview.rs).
-const WEBVIEW_ORIGIN = process.platform === "win32" ? "http://taara-webview.localhost" : "taara-webview://localhost";
+// The UI tells the origin (the host may run on Linux over SSH while the UI is on Windows).
+const webviewOrigin = () => state.env.webviewOrigin ?? (process.platform === "win32" ? "http://taara-webview.localhost" : "taara-webview://localhost");
 
 let webviewSeq = 0;
 const webviews = new Map(); // handle -> { emitter, ... }
@@ -458,7 +465,9 @@ function makeWebview(handle, ext, options) {
       opts = { ...(v || {}) };
       rpc.notify("webview.options", { handle, options: serializeWebviewOptions(opts) });
     },
-    cspSource: WEBVIEW_ORIGIN,
+    get cspSource() {
+      return webviewOrigin();
+    },
     onDidReceiveMessage: received.event,
     postMessage(message) {
       rpc.notify("webview.post", { handle, message });
@@ -469,7 +478,7 @@ function makeWebview(handle, ext, options) {
       if (uri.scheme !== "file") return uri;
       // Forward slashes keep relative URLs (fonts/x.woff in a CSS file) working.
       const p = uri.fsPath.replace(/\\/g, "/").replace(/^\/+/, "");
-      const [scheme, authority] = WEBVIEW_ORIGIN.split("://");
+      const [scheme, authority] = webviewOrigin().split("://");
       return T.Uri.from({ scheme, authority, path: "/res/" + p });
     },
   };
@@ -844,7 +853,83 @@ const tabGroups = {
 
 let termSeq = 0;
 const terminals = new Map(); // id -> terminal
-const termEmitters = { open: new T.EventEmitter(), close: new T.EventEmitter(), active: new T.EventEmitter(), state: new T.EventEmitter() };
+const termEmitters = {
+  open: new T.EventEmitter(),
+  close: new T.EventEmitter(),
+  active: new T.EventEmitter(),
+  state: new T.EventEmitter(),
+  shellIntegration: new T.EventEmitter(),
+  execStart: new T.EventEmitter(),
+  execEnd: new T.EventEmitter(),
+};
+const executions = new Map(); // execId -> { execution, push, end, terminal }
+let execSeq = 0;
+
+/** A TerminalShellExecution whose read() yields the output as it arrives. */
+function makeExecution(commandLine, cwd) {
+  const chunks = [];
+  let done = false;
+  let wake = null;
+  const execution = {
+    commandLine: { value: commandLine, isTrusted: true, confidence: T.TerminalShellExecutionCommandLineConfidence.High },
+    cwd,
+    read() {
+      return (async function* () {
+        for (;;) {
+          if (chunks.length) yield chunks.shift();
+          else if (done) return;
+          else await new Promise((r) => (wake = r));
+        }
+      })();
+    },
+  };
+  const poke = () => {
+    const w = wake;
+    wake = null;
+    w?.();
+  };
+  return {
+    execution,
+    push: (data) => {
+      chunks.push(data);
+      poke();
+    },
+    end: () => {
+      done = true;
+      poke();
+    },
+  };
+}
+
+rpc.on("terminal.shellIntegration", ({ id, cwd }) => {
+  const term = terminals.get(id);
+  if (!term) return;
+  const si = {
+    cwd: cwd ? core.uriFromKey(cwd) : undefined,
+    executeCommand(commandLine, args) {
+      const line = args?.length ? [commandLine, ...args.map((a) => (/[\s'"$]/.test(a) ? `'${String(a).replace(/'/g, `'\\''`)}'` : a))].join(" ") : String(commandLine);
+      const execId = String(++execSeq);
+      const x = makeExecution(line, si.cwd);
+      executions.set(execId, { ...x, terminal: term, si });
+      rpc.notify("terminal.exec", { id, execId, commandLine: line });
+      return x.execution;
+    },
+  };
+  term.shellIntegration = si;
+  termEmitters.shellIntegration.fire({ terminal: term, shellIntegration: si });
+});
+rpc.on("terminal.execStart", ({ execId }) => {
+  const x = executions.get(execId);
+  if (x) termEmitters.execStart.fire({ terminal: x.terminal, shellIntegration: x.si, execution: x.execution });
+});
+rpc.on("terminal.execData", ({ execId, data }) => executions.get(execId)?.push(data));
+rpc.on("terminal.execEnd", ({ execId, code }) => {
+  const x = executions.get(execId);
+  if (!x) return;
+  executions.delete(execId);
+  x.end();
+  termEmitters.execEnd.fire({ terminal: x.terminal, shellIntegration: x.si, execution: x.execution, exitCode: typeof code === "number" && !Number.isNaN(code) ? code : undefined });
+});
 let activeTerminalId = null;
 
 function createTerminal(ext, a, b, c) {
@@ -1115,9 +1200,9 @@ function createApi(ext) {
     onDidCloseTerminal: termEmitters.close.event,
     onDidChangeActiveTerminal: termEmitters.active.event,
     onDidChangeTerminalState: termEmitters.state.event,
-    onDidChangeTerminalShellIntegration: T.noneEvent,
-    onDidStartTerminalShellExecution: T.noneEvent,
-    onDidEndTerminalShellExecution: T.noneEvent,
+    onDidChangeTerminalShellIntegration: termEmitters.shellIntegration.event,
+    onDidStartTerminalShellExecution: termEmitters.execStart.event,
+    onDidEndTerminalShellExecution: termEmitters.execEnd.event,
     createTerminal: (a, b, c) => createTerminal(ext, a, b, c),
     tabGroups,
   });
@@ -1132,12 +1217,15 @@ function createApi(ext) {
     get rootPath() {
       return state.workspaceFolders[0]?.uri.fsPath;
     },
-    workspaceFile: undefined,
+    get workspaceFile() {
+      return state.workspaceFile ? core.uriFromKey(state.workspaceFile) : undefined;
+    },
     isTrusted: true,
     onDidGrantWorkspaceTrust: T.noneEvent,
     getWorkspaceFolder(uri) {
-      const p = uriOf(uri).fsPath.toLowerCase();
-      return state.workspaceFolders.filter((f) => p === f.uri.fsPath.toLowerCase() || p.startsWith(f.uri.fsPath.toLowerCase().replace(/[\\/]$/, "") + path.sep)).sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0];
+      const norm = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+      const p = norm(uriOf(uri).fsPath);
+      return state.workspaceFolders.filter((f) => p === norm(f.uri.fsPath) || p.startsWith(norm(f.uri.fsPath).replace(/[\\/]$/, "") + path.sep)).sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0];
     },
     asRelativePath(pathOrUri, includeWorkspaceFolder) {
       const p = typeof pathOrUri === "string" ? pathOrUri : uriOf(pathOrUri).fsPath;
@@ -1209,9 +1297,22 @@ function createApi(ext) {
     },
     registerTaskProvider: () => new T.Disposable(() => {}),
     registerNotebookSerializer: () => new T.Disposable(() => {}),
-    updateWorkspaceFolders() {
-      notImplemented("workspace.updateWorkspaceFolders");
-      return false;
+    updateWorkspaceFolders(start, deleteCount, ...add) {
+      const current = state.workspaceFolders.map((f) => ({ path: f.uri.fsPath, name: f.name }));
+      const added = add.filter(Boolean).map((f) => ({ path: uriOf(f.uri).fsPath, name: f.name ?? path.basename(uriOf(f.uri).fsPath) }));
+      const next = [...current];
+      next.splice(start, deleteCount ?? 0, ...added);
+      // No duplicates (VS Code rejects such updates).
+      const seen = new Set();
+      for (const f of next) {
+        if (seen.has(f.path)) return false;
+        seen.add(f.path);
+      }
+      if (start < 0 || start > current.length) return false;
+      // Like VS Code: workspaceFolders and the event change after this call returns.
+      setTimeout(() => state.applyFolders?.(next), 0);
+      rpc.request("workspace.updateFolders", { folders: next.map((f) => ({ path: f.path })) }).catch((e) => console.error("[exthost] updateWorkspaceFolders:", e.message));
+      return true;
     },
   });
 
@@ -1264,7 +1365,9 @@ function createApi(ext) {
     language: state.env.language ?? "en",
     machineId: state.env.machineId ?? "",
     sessionId: state.env.sessionId ?? "",
-    remoteName: undefined,
+    get remoteName() {
+      return state.env.remoteName ?? undefined;
+    },
     shell: state.env.shell ?? process.env.ComSpec ?? "",
     uiKind: T.UIKind.Desktop,
     isNewAppInstall: false,

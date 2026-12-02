@@ -36,7 +36,18 @@ interface Session {
   remoteId?: number;
   /** Text sent by an extension before the shell process was ready. */
   pending?: string;
+  /** Shell integration (remote POSIX shells): helper installed, running command id. */
+  si?: { installed: boolean; exec: string | null };
 }
+
+/**
+ * Shell integration for extensions (terminal.shellIntegration.executeCommand):
+ * a POSIX shell function that wraps the command in OSC 633 C / D markers, so the
+ * exit code and output of each command are known (like VS Code's shell scripts).
+ */
+const SI_FUNCTION = ` __taara_exec() { printf '\\033]633;C;%s\\007' "$1"; eval "$2"; __taara_rc=$?; printf '\\033]633;D;%s;%s\\007' "$1" "$__taara_rc"; return $__taara_rc; }; clear\r`;
+
+export type ShellExecEvent = { type: "start" | "data" | "end"; execId: string; data?: string; code?: number };
 
 export interface TaskResult {
   code: number | null;
@@ -92,6 +103,8 @@ export class TerminalPanel {
   envProvider: (() => Promise<Record<string, string>>) | null = null;
   /** Extension terminals: called when one exits (session key, exit code). */
   onExtensionTerminalExit: (key: number, code: number | null) => void = () => {};
+  /** Shell integration events of a terminal (session key). */
+  onShellExec: (key: number, e: ShellExecEvent) => void = () => {};
   private debugOut = h("div", { class: "debug-console-output" });
   private debugInput = h("input", { class: "input debug-console-input", placeholder: "GDB command (e.g. info registers, p/x var, monitor reset)", spellcheck: "false" });
   private debugEl = h("div", { class: "panel-body debug-console" }, this.debugOut, h("div", { class: "debug-console-prompt" }, h("span", { text: "›" }), this.debugInput));
@@ -177,7 +190,11 @@ export class TerminalPanel {
     );
 
     listen<{ id: number; data: string }>("ssh://data", (e) => {
-      this.sessions.find((s) => s.remoteId === e.payload.id)?.term.write(e.payload.data);
+      const s = this.sessions.find((x) => x.remoteId === e.payload.id);
+      if (!s) return;
+      // Output of a command run through shell integration goes to the extension too.
+      if (s.si?.exec) this.onShellExec(s.key, { type: "data", execId: s.si.exec, data: e.payload.data });
+      s.term.write(e.payload.data);
     });
     listen<{ id: number; code: number | null }>("ssh://exit", (e) => {
       const s = this.sessions.find((x) => x.remoteId === e.payload.id);
@@ -421,8 +438,29 @@ export class TerminalPanel {
   sendText(key: number, text: string) {
     const s = this.sessions.find((x) => x.key === key);
     if (!s || s.exited) return;
-    if (s.ptyId !== null) invoke("pty_write", { id: s.ptyId, data: text }).catch(() => {});
+    if (s.remoteId !== undefined) invoke("ssh_shell_write", { id: s.remoteId, data: text }).catch(() => {});
+    else if (s.ptyId !== null) invoke("pty_write", { id: s.ptyId, data: text }).catch(() => {});
     else s.pending = (s.pending ?? "") + text;
+  }
+
+  /** Terminals whose commands can be run with shell integration (POSIX shells on SSH hosts). */
+  supportsShellIntegration(key: number) {
+    const s = this.sessions.find((x) => x.key === key);
+    return !!s && !s.task && (s.remoteId !== undefined || isRemote(s.shell.path));
+  }
+
+  /** shellIntegration.executeCommand: run `commandLine`, reporting start / output / exit code. */
+  executeCommand(key: number, execId: string, commandLine: string) {
+    const s = this.sessions.find((x) => x.key === key);
+    if (!s || s.exited) return false;
+    s.si ??= { installed: false, exec: null };
+    if (!s.si.installed) {
+      this.sendText(key, SI_FUNCTION);
+      s.si.installed = true;
+    }
+    const quoted = `'${commandLine.replace(/'/g, `'\\''`)}'`;
+    this.sendText(key, ` __taara_exec ${execId} ${quoted}\r`);
+    return true;
   }
 
   showTerminal(key: number, focus: boolean) {
@@ -533,13 +571,34 @@ export class TerminalPanel {
       else if (s.ptyId !== null) invoke("pty_resize", { id: s.ptyId, cols, rows }).catch(() => {});
     });
     this.registerFileLinks(s);
+    // Shell integration markers (see SI_FUNCTION): ESC ] 633 ; C|D ; id [; code] BEL
+    term.parser.registerOscHandler(633, (data) => {
+      const [kind, id, code] = data.split(";");
+      if (!s.si || !id) return true;
+      if (kind === "C") {
+        s.si.exec = id;
+        this.onShellExec(s.key, { type: "start", execId: id });
+      } else if (kind === "D") {
+        s.si.exec = null;
+        this.onShellExec(s.key, { type: "end", execId: id, code: Number(code) });
+      }
+      return true;
+    });
 
     try {
       if (remoteTarget) {
         const { label, path } = splitRemote(remoteTarget);
         term.write(`\x1b[90mConnecting to ${label}…\x1b[0m\r\n`);
         const conn = await connect(label);
-        s.remoteId = await invoke<number>("ssh_shell_open", { id: conn.id, cols: term.cols, rows: term.rows, cwd: path });
+        // Extension terminals: their cwd (when on the same host) and environment.
+        const cwd = extra?.cwd && isRemote(extra.cwd) && splitRemote(extra.cwd).label === label ? splitRemote(extra.cwd).path : path;
+        const provided = extra && this.envProvider ? await this.envProvider().catch(() => ({})) : {};
+        const env = { ...provided, ...(extra?.env ?? {}) };
+        s.remoteId = await invoke<number>("ssh_shell_open", { id: conn.id, cols: term.cols, rows: term.rows, cwd, env: Object.keys(env).length ? env : null });
+        if (s.pending) {
+          invoke("ssh_shell_write", { id: s.remoteId, data: s.pending }).catch(() => {});
+          s.pending = undefined;
+        }
       } else if (task) {
         term.write(`\x1b[36m * Executing task: ${task.command}\x1b[0m\r\n\r\n`);
         s.ptyId = await invoke<number>("pty_spawn_task", { command: task.command, cwd: task.cwd, cols: term.cols, rows: term.rows });

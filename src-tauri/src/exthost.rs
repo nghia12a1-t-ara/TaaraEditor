@@ -75,6 +75,27 @@ pub async fn node_find(app: AppHandle) -> Result<Option<NodeInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || find_node(&tools)).await.map_err(|e| e.to_string())
 }
 
+/// The current Node.js 22 LTS build whose file name ends with `suffix`
+/// (e.g. `-win-x64.zip`, `-linux-x64.tar.gz`): (url, sha256, file name).
+pub(crate) fn node_release(agent: &ureq::Agent, suffix: &str) -> Result<(String, String, String), String> {
+    let base = format!("https://nodejs.org/dist/{NODE_LINE}");
+    let sums = agent
+        .get(&format!("{base}/SHASUMS256.txt"))
+        .call()
+        .map_err(crate::marketplace::http_error)?
+        .into_string()
+        .map_err(|e| e.to_string())?;
+    let (digest, file) = sums
+        .lines()
+        .filter_map(|l| l.split_once("  "))
+        .find(|(_, f)| f.starts_with("node-v") && f.ends_with(suffix) && !f.contains('/'))
+        .ok_or_else(|| format!("No Node.js build ending in {suffix} is listed in the release"))?;
+    if digest.len() != 64 || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Invalid checksum in SHASUMS256.txt".into());
+    }
+    Ok((format!("{base}/{file}"), digest.to_ascii_lowercase(), file.to_string()))
+}
+
 /// Download the current Node.js 22 LTS for Windows from nodejs.org, verified
 /// against the release's SHASUMS256.txt.
 #[tauri::command]
@@ -82,25 +103,10 @@ pub async fn node_install(app: AppHandle) -> Result<NodeInfo, String> {
     let tools = tools_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
-        let suffix = format!("-win-{arch}.zip");
-        let base = format!("https://nodejs.org/dist/{NODE_LINE}");
         let agent = crate::marketplace::agent();
-        let sums = agent
-            .get(&format!("{base}/SHASUMS256.txt"))
-            .call()
-            .map_err(crate::marketplace::http_error)?
-            .into_string()
-            .map_err(|e| e.to_string())?;
-        let (digest, file) = sums
-            .lines()
-            .filter_map(|l| l.split_once("  "))
-            .find(|(_, f)| f.starts_with("node-v") && f.ends_with(&suffix) && !f.contains('/'))
-            .ok_or("No Windows build listed in the Node.js release")?;
-        if digest.len() != 64 || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err("Invalid checksum in SHASUMS256.txt".into());
-        }
+        let (url, digest, file) = node_release(&agent, &format!("-win-{arch}.zip"))?;
         let zip_path = tools.join(".download-node.zip");
-        let result = crate::marketplace::download_verified(&agent, &format!("{base}/{file}"), &digest.to_ascii_lowercase(), &zip_path, 200 * 1024 * 1024)
+        let result = crate::marketplace::download_verified(&agent, &url, &digest, &zip_path, 200 * 1024 * 1024)
             .and_then(|_| crate::marketplace::extract_zip(&zip_path, &tools));
         let _ = fs::remove_file(&zip_path);
         result?;
@@ -114,7 +120,15 @@ pub async fn node_install(app: AppHandle) -> Result<NodeInfo, String> {
 
 #[tauri::command]
 pub fn exthost_paths(app: AppHandle) -> Result<HostPaths, String> {
-    let script = app
+    let script = host_script(&app)?;
+    let storage = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("ext-storage");
+    fs::create_dir_all(&storage).map_err(|e| e.to_string())?;
+    Ok(HostPaths { script: display_path(&script), storage: display_path(&storage) })
+}
+
+/// `exthost/host.js` (the bundled resource, or the source tree in debug builds).
+pub(crate) fn host_script(app: &AppHandle) -> Result<PathBuf, String> {
+    app
         .path()
         .resolve("exthost/host.js", tauri::path::BaseDirectory::Resource)
         .ok()
@@ -125,10 +139,7 @@ pub fn exthost_paths(app: AppHandle) -> Result<HostPaths, String> {
                 .then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("exthost").join("host.js"))
                 .filter(|p| p.is_file())
         })
-        .ok_or("Extension host script (exthost/host.js) is missing from the installation")?;
-    let storage = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("ext-storage");
-    fs::create_dir_all(&storage).map_err(|e| e.to_string())?;
-    Ok(HostPaths { script: display_path(&script), storage: display_path(&storage) })
+        .ok_or_else(|| "Extension host script (exthost/host.js) is missing from the installation".to_string())
 }
 
 /// `vscode.env.openExternal`: open a web / mail link with the default handler.

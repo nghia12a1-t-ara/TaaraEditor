@@ -7,7 +7,9 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { languageForPath, monaco } from "./monaco-setup";
 import { api, type ExtensionInfo } from "./api";
-import { isRemote } from "./remote";
+import { connect, isRemote, remotePath, splitRemote } from "./remote";
+import { parseJsonc, setWorkspaceFolders, updateWorkspaceSetting, workspaceFolders, workspaceSettings } from "./workspace";
+import { showFolderPicker } from "./ui/quickpick";
 import { editors, type Doc, type ExtraTab } from "./editor-manager";
 import { h } from "./ui/dom";
 import { saveSettings, settings } from "./settings";
@@ -36,6 +38,8 @@ export interface ExtHostDeps {
   addSidebarView(v: { id: string; title: string; iconCss: string; el: HTMLElement; onVisibility: (visible: boolean) => void }): void;
   removeSidebarView(id: string): void;
   revealSidebarView(id: string): void;
+  /** workspace.updateWorkspaceFolders changed the folders of the window. */
+  workspaceFoldersChanged(): Promise<void>;
 }
 
 type Status = "off" | "starting" | "running" | "stopped" | "crashed" | "no-node";
@@ -69,6 +73,65 @@ export function codeExtensions(): ExtensionInfo[] {
   return installedExtensions.filter((e) => !settings.disabledExtensions.includes(e.id) && typeof e.manifest?.main === "string");
 }
 
+// ------------------------------------------------------------------ remote host
+
+/**
+ * Set while the host runs on an SSH host (remote folder open): it sees POSIX
+ * paths ("/home/u/x.c") where Taara has "ssh://<label>/home/u/x.c". Messages
+ * are translated at the boundary (`toHost` / `fromHost`).
+ */
+let remote: { label: string; conn: number; prefix: string; extensions: { remote: string; local: string }[] } | null = null;
+/** What the running host was started for ("local", "ssh:<label>", + workspace file). */
+let hostMode = "";
+let startedOnce = false;
+
+function wantedMode() {
+  const f = settings.session.folder;
+  return `${isRemote(f) ? "ssh:" + splitRemote(f).label : "local"}|${settings.session.workspaceFile ?? ""}`;
+}
+
+/** Fields of host -> UI messages that hold paths / document keys. */
+const PATH_KEYS = new Set(["key", "keys", "rightKey", "leftKey", "originalKey", "newKey", "$uri", "path", "cwd", "defaultPath", "extensionPath", "localResourceRoots", "icon", "file"]);
+/** Fields never translated (document text, webview payloads). */
+const OPAQUE_KEYS = new Set(["text", "html", "message", "content", "contents", "snippet"]);
+
+function toHost(v: any, key = ""): any {
+  if (!remote || OPAQUE_KEYS.has(key)) return v;
+  if (typeof v === "string") return v.startsWith(remote.prefix + "/") ? v.slice(remote.prefix.length) : v;
+  if (Array.isArray(v)) return v.map((x) => toHost(x, key));
+  if (v && typeof v === "object") {
+    const out: any = {};
+    for (const [k, x] of Object.entries(v)) out[k] = toHost(x, k);
+    return out;
+  }
+  return v;
+}
+
+function fromHost(v: any, key = "", inPath = false): any {
+  if (!remote || OPAQUE_KEYS.has(key)) return v;
+  if (typeof v === "string") return inPath && v.startsWith("/") ? remote.prefix + v : v;
+  if (Array.isArray(v)) return v.map((x) => fromHost(x, key, inPath));
+  if (v && typeof v === "object") {
+    const out: any = {};
+    for (const [k, x] of Object.entries(v)) out[k] = fromHost(x, k, PATH_KEYS.has(k));
+    return out;
+  }
+  return v;
+}
+
+/** A file of a remote extension -> the same file in its local copy (icons). */
+function localExtFile(p: string): string | null {
+  if (!remote) return p;
+  const posix = p.startsWith(remote.prefix) ? p.slice(remote.prefix.length) : p;
+  for (const e of remote.extensions) if (posix.startsWith(e.remote + "/")) return e.local + "\\" + posix.slice(e.remote.length + 1).replace(/\//g, "\\");
+  return null;
+}
+
+// Remote process ids start at 2^30 (remote_host.rs), local ones are small.
+const isRemoteProc = (id: number) => id >= 2 ** 30;
+const procWrite = (id: number, text: string) => invoke(isRemoteProc(id) ? "ssh_proc_write" : "proc_write", { id, text });
+const procKill = (id: number) => invoke(isRemoteProc(id) ? "ssh_proc_kill" : "proc_kill", { id });
+
 // ------------------------------------------------------------------ RPC
 
 let nextId = 1;
@@ -80,7 +143,7 @@ let flushScheduled = false;
 /** Messages are batched and written in order (one proc_write per tick). */
 function send(msg: object) {
   if (procId === null) return;
-  queue.push(JSON.stringify(msg));
+  queue.push(JSON.stringify(toHost(msg)));
   if (flushScheduled) return;
   flushScheduled = true;
   queueMicrotask(() => {
@@ -88,7 +151,7 @@ function send(msg: object) {
     const text = queue.join("\n") + "\n";
     queue = [];
     const id = procId;
-    flushing = flushing.then(() => (id === null ? undefined : invoke("proc_write", { id, text }).then(() => undefined, (e) => log(`[taara] write failed: ${e}`))));
+    flushing = flushing.then(() => (id === null ? undefined : procWrite(id, text).then(() => undefined, (e) => log(`[taara] write failed: ${e}`))));
   });
 }
 
@@ -112,7 +175,7 @@ const events: Record<string, Handler> = {};
 async function onLine(line: string) {
   let msg: any;
   try {
-    msg = JSON.parse(line);
+    msg = fromHost(JSON.parse(line));
   } catch {
     log(line);
     return;
@@ -220,12 +283,44 @@ function themeKind() {
   return ui === "vs" ? 1 : ui === "hc-black" ? 3 : ui === "hc-light" ? 4 : 2;
 }
 
+/** Folders the host can reach: the remote ones on an SSH host, else the local ones. */
 function folders() {
+  return workspaceFolders()
+    .filter((f) => (remote ? f.startsWith(remote.prefix + "/") : !isRemote(f)))
+    .map((f) => ({ path: f, name: f.split(/[\\/]/).filter(Boolean).pop() ?? f }));
+}
+
+/** Workspace-scoped settings: the .code-workspace file, else the folder's .vscode/settings.json. */
+async function workspaceConfig(): Promise<Record<string, unknown>> {
+  if (settings.session.workspaceFile) return workspaceSettings();
   const f = settings.session.folder;
-  // Remote (ssh://) folders: extensions run locally and can't reach them yet.
-  if (!f || isRemote(f)) return [];
-  const local: string = f;
-  return [{ path: local, name: local.split(/[\\/]/).filter(Boolean).pop() ?? local }];
+  if (!f) return {};
+  try {
+    const file = await api.readTextFile(`${f}${isRemote(f) ? "/" : "\\"}.vscode${isRemote(f) ? "/" : "\\"}settings.json`);
+    const v = parseJsonc(file.content);
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Write a workspace-scoped setting (ConfigurationTarget.Workspace / WorkspaceFolder). */
+async function writeWorkspaceConfig(key: string, value: unknown) {
+  if (await updateWorkspaceSetting(key, value)) return;
+  const f = settings.session.folder;
+  if (!f) throw new Error("Unable to write to Workspace Settings because no workspace is opened.");
+  const sep = isRemote(f) ? "/" : "\\";
+  const dir = `${f}${sep}.vscode`;
+  const path = `${dir}${sep}settings.json`;
+  let json: Record<string, unknown> = {};
+  try {
+    json = parseJsonc((await api.readTextFile(path)).content) ?? {};
+  } catch {
+    await api.createDir(dir).catch(() => {});
+  }
+  if (value === null || value === undefined) delete json[key];
+  else json[key] = value;
+  await api.writeTextFile(path, JSON.stringify(json, null, 4) + "\n", "utf-8");
 }
 
 function editorDefaults() {
@@ -244,15 +339,15 @@ function editorDefaults() {
 /** Start (or restart) the host when there are extensions with code. */
 export async function startExtensionHost(interactive = true): Promise<void> {
   if (!deps || procId !== null || status === "starting") return;
+  startedOnce = true;
   if (!settings.extensionHost.enabled) return setStatus("off", "disabled in settings");
   const exts = codeExtensions();
   if (!exts.length) return setStatus("off", "no extension needs it");
   setStatus("starting");
-  const node = await findNode(interactive);
-  if (!node) return setStatus("no-node", "Node.js is not installed");
+  const mode = wantedMode();
+  const folder = settings.session.folder;
   try {
     await listenOnce();
-    const paths = await invoke<{ script: string; storage: string }>("exthost_paths");
     if (!settings.extensionHost.machineId) {
       settings.extensionHost.machineId = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
       saveSettings();
@@ -260,23 +355,70 @@ export async function startExtensionHost(interactive = true): Promise<void> {
     stopping = false;
     // A page reload loses procId: stop the host the previous page started.
     const previous = Number(sessionStorage.getItem("taara.exthost.proc"));
-    if (previous) await invoke("proc_kill", { id: previous }).catch(() => {});
-    procId = await invoke<number>("proc_start", {
-      command: node.path,
-      args: [paths.script],
-      cwd: folders()[0]?.path ?? null,
-      env: { VSCODE_PID: "", TAARA_EXTENSION_HOST: "1" },
-    });
+    if (previous) await procKill(previous).catch(() => {});
+
+    let storage: string;
+    let extPaths: string[];
+    let shell: string;
+    if (isRemote(folder)) {
+      // Remote folder: run the host on the SSH host (Node.js, scripts and extensions are copied there).
+      const { label } = splitRemote(folder);
+      const conn = await connect(label);
+      const p = progressNotification(`Setting up extensions on ${label}…`, false, () => {});
+      const unlisten = await listen<string>("remote-host://progress", (e) => p.report(e.payload));
+      let info: { node: string; node_version: string; script: string; storage: string; home: string; extensions: { id: string; path: string; local: string }[] };
+      try {
+        info = await invoke("ssh_host_prepare", { id: conn.id, extensions: exts.map((e) => ({ id: e.id, version: e.version, path: e.path })) });
+      } finally {
+        unlisten();
+        p.close();
+      }
+      remote = { label, conn: conn.id, prefix: remotePath(label, "/").slice(0, -1), extensions: info.extensions.map((x) => ({ remote: x.path, local: x.local })) };
+      await invoke("webview_set_remote", { conn: conn.id, extensions: info.extensions.map((x) => [x.path, x.local]) });
+      const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+      const cwd = splitRemote(folder).path;
+      procId = await invoke<number>("ssh_proc_start", { id: conn.id, command: `cd ${q(cwd)} 2>/dev/null; VSCODE_PID= TAARA_EXTENSION_HOST=1 exec ${q(info.node)} ${q(info.script)}` });
+      log(`[taara] starting extension host on ${label} with Node.js ${info.node_version} (${info.node})`);
+      storage = info.storage;
+      extPaths = exts.map((e) => info.extensions.find((x) => x.id === e.id)?.path ?? e.path);
+      shell = "/bin/bash";
+    } else {
+      remote = null;
+      await invoke("webview_set_remote", { conn: null, extensions: [] });
+      const node = await findNode(interactive);
+      if (!node) return setStatus("no-node", "Node.js is not installed");
+      const paths = await invoke<{ script: string; storage: string }>("exthost_paths");
+      procId = await invoke<number>("proc_start", {
+        command: node.path,
+        args: [paths.script],
+        cwd: folders()[0]?.path ?? null,
+        env: { VSCODE_PID: "", TAARA_EXTENSION_HOST: "1" },
+      });
+      log(`[taara] starting extension host with Node.js ${node.version} (${node.source}: ${node.path})`);
+      storage = paths.storage;
+      extPaths = exts.map((e) => e.path);
+      shell = (await deps.terminal.listShells().catch(() => []))[0]?.path ?? "";
+    }
     sessionStorage.setItem("taara.exthost.proc", String(procId));
-    log(`[taara] starting extension host with Node.js ${node.version} (${node.source}: ${node.path})`);
+    hostMode = mode;
     const info = await hostRequest<{ node: string; pid: number }>("init", {
-      storage: paths.storage,
-      env: { machineId: settings.extensionHost.machineId, sessionId: crypto.randomUUID(), language: "en", shell: (await deps.terminal.listShells().catch(() => []))[0]?.path ?? "" },
+      storage,
+      env: {
+        machineId: settings.extensionHost.machineId,
+        sessionId: crypto.randomUUID(),
+        language: "en",
+        shell,
+        remoteName: remote ? "ssh-remote" : undefined,
+        // Extensions build webview URLs with it; the UI is always this Windows app.
+        webviewOrigin: "http://taara-webview.localhost",
+      },
       config: settings.extConfig,
+      workspaceConfig: await workspaceConfig(),
+      workspaceFile: settings.session.workspaceFile,
       configDefaults: editorDefaults(),
       folders: folders(),
       colorThemeKind: themeKind(),
-      extensions: exts.map((e) => ({ path: e.path, manifest: e.manifest })),
+      extensions: exts.map((e, i) => ({ path: extPaths[i], manifest: e.manifest })),
     });
     registerContributedCommands(exts);
     registerKeybindings(exts);
@@ -286,11 +428,14 @@ export async function startExtensionHost(interactive = true): Promise<void> {
     syncTabs();
     lastDiags.clear();
     syncDiagnostics();
-    setStatus("running", `Node.js ${info.node}, ${exts.length} extension${exts.length === 1 ? "" : "s"}`);
+    setStatus("running", `Node.js ${info.node}, ${exts.length} extension${exts.length === 1 ? "" : "s"}${remote ? ` on ${remote.label}` : ""}`);
     await hostRequest("start");
   } catch (e) {
     log(`[taara] extension host failed to start: ${e}`);
     setStatus("crashed", String(e));
+    if (remote || isRemote(folder)) {
+      notify({ severity: "error", message: `Extensions could not start on the remote host: ${e instanceof Error ? e.message : e}`, items: ["Show Log"] }).then((i) => i === 0 && showExtensionHostLog());
+    }
   }
 }
 
@@ -300,8 +445,10 @@ export async function stopExtensionHost(timeoutMs = 3000): Promise<void> {
   stopping = true;
   const id = procId;
   await Promise.race([hostRequest("deactivate").catch(() => {}), new Promise((r) => setTimeout(r, timeoutMs))]);
-  await invoke("proc_kill", { id }).catch(() => {});
+  await procKill(id).catch(() => {});
   if (procId === id) procId = null;
+  remote = null;
+  hostMode = "";
   resetUiState();
   setStatus("stopped");
 }
@@ -1257,6 +1404,21 @@ Object.assign(handlers, {
     return showInputBox({ prompt, value: a.value ?? "", password: a.password, initialError: a.validationMessage });
   },
   async openDialog(a: { canSelectFiles: boolean; canSelectFolders: boolean; canSelectMany: boolean; defaultPath?: string; title?: string; filters?: Record<string, string[]> }) {
+    if (remote) {
+      // Extensions on an SSH host pick paths on that host.
+      const r = remote;
+      const start = a.defaultPath && isRemote(a.defaultPath) ? splitRemote(a.defaultPath).path : isRemote(settings.session.folder) ? splitRemote(settings.session.folder).path : "/";
+      if (!a.canSelectFolders) {
+        const p = await showInputBox({ prompt: `${a.title ?? "Open"} — path of a file on ${r.label}`, value: start.endsWith("/") ? start : start + "/" });
+        return p ? [remotePath(r.label, p)] : null;
+      }
+      const picked = await showFolderPicker({
+        title: a.title ?? `Select Folder on ${r.label}`,
+        start,
+        list: async (dir) => (await api.readDir(remotePath(r.label, dir))).filter((e) => e.is_dir).map((e) => e.name),
+      });
+      return picked && "folder" in picked ? [remotePath(r.label, picked.folder)] : null;
+    }
     const r = await openDialog({
       directory: a.canSelectFolders && !a.canSelectFiles,
       multiple: a.canSelectMany,
@@ -1267,6 +1429,11 @@ Object.assign(handlers, {
     return r === null ? null : Array.isArray(r) ? r : [r];
   },
   async saveDialog(a: { defaultPath?: string; title?: string; filters?: Record<string, string[]> }) {
+    if (remote) {
+      const start = a.defaultPath && isRemote(a.defaultPath) ? splitRemote(a.defaultPath).path : "";
+      const p = await showInputBox({ prompt: `${a.title ?? "Save As"} — path on ${remote.label}`, value: start });
+      return p ? remotePath(remote.label, p) : null;
+    }
     return saveDialog({ defaultPath: a.defaultPath, title: a.title, filters: a.filters ? Object.entries(a.filters).map(([name, extensions]) => ({ name, extensions })) : undefined });
   },
   async executeCommand(a: { id: string; args: any[] }) {
@@ -1276,11 +1443,24 @@ Object.assign(handlers, {
     throw new Error(`command '${a.id}' not found`);
   },
   getCommands: () => deps.taaraCommandIds(),
-  async "config.update"(a: { key: string; value: unknown }) {
+  async "config.update"(a: { key: string; value: unknown; target?: number | null }) {
+    // ConfigurationTarget: 1 Global (Taara's settings), 2 Workspace / 3 WorkspaceFolder
+    // (the .code-workspace file, or .vscode/settings.json of the folder).
+    if (a.target === 2 || a.target === 3) {
+      await writeWorkspaceConfig(a.key, a.value);
+      hostNotify("config.changed", { values: { [a.key]: a.value }, scope: "workspace" });
+      return true;
+    }
     if (a.value === null) delete settings.extConfig[a.key];
     else settings.extConfig[a.key] = a.value;
     saveSettings();
     hostNotify("config.changed", { values: { [a.key]: a.value } });
+    return true;
+  },
+  async "workspace.updateFolders"(a: { folders: { path: string }[] }) {
+    // Paths come translated (ssh://... for a remote host).
+    await setWorkspaceFolders(a.folders.map((f) => f.path));
+    await deps.workspaceFoldersChanged();
     return true;
   },
   openDocument: () => null,
@@ -1370,6 +1550,7 @@ Object.assign(handlers, {
   async "terminal.create"(a: { id: number; name: string; cwd?: string; env?: Record<string, string | null>; shellPath?: string; shellArgs?: string[] | string; hideFromUser: boolean }) {
     const key = await deps.terminal.createForExtension(a);
     terminals.set(a.id, key);
+    if (deps.terminal.supportsShellIntegration(key)) hostNotify("terminal.shellIntegration", { id: a.id, cwd: a.cwd ?? settings.session.folder });
     return null;
   },
   async "tabs.close"(a: { tabs: { kind: string; key?: string; handle?: string }[] }) {
@@ -1475,6 +1656,10 @@ Object.assign(events, {
     const key = terminals.get(a.id);
     if (key !== undefined) deps.terminal.showTerminal(key, !a.preserveFocus);
   },
+  "terminal.exec": (a: { id: number; execId: string; commandLine: string }) => {
+    const key = terminals.get(a.id);
+    if (key === undefined || !deps.terminal.executeCommand(key, a.execId, a.commandLine)) hostNotify("terminal.execEnd", { id: a.id, execId: a.execId, code: undefined });
+  },
   "terminal.dispose": (a: { id: number }) => {
     const key = terminals.get(a.id);
     if (key !== undefined) deps.terminal.killTerminal(key);
@@ -1536,7 +1721,8 @@ Object.assign(events, {
     const p = panels.get(a.handle);
     if (!p) return;
     if (a.title !== undefined) p.tab.title = a.title;
-    if (a.icon) p.tab.iconUrl = convertFileSrc(a.icon);
+    const icon = a.icon ? localExtFile(a.icon) : null;
+    if (icon) p.tab.iconUrl = convertFileSrc(icon);
     editors.updateExtraTab(p.tab);
     syncTabs();
   },
@@ -1590,6 +1776,14 @@ export function initExtensionHost(d: ExtHostDeps) {
   window.addEventListener("focus", () => hostNotify("window.focus", { focused: true }));
   window.addEventListener("blur", () => hostNotify("window.focus", { focused: false }));
   d.terminal.envProvider = () => (procId === null ? Promise.resolve({}) : hostRequest<Record<string, string>>("terminal.env", { base: {} }));
+  d.terminal.onShellExec = (key, e) => {
+    for (const [id, k] of terminals) {
+      if (k !== key) continue;
+      if (e.type === "start") hostNotify("terminal.execStart", { id, execId: e.execId });
+      else if (e.type === "data") hostNotify("terminal.execData", { id, execId: e.execId, data: e.data });
+      else hostNotify("terminal.execEnd", { id, execId: e.execId, code: e.code });
+    }
+  };
   d.terminal.onExtensionTerminalExit = (key, code) => {
     for (const [id, k] of terminals) {
       if (k !== key) continue;
@@ -1601,6 +1795,16 @@ export function initExtensionHost(d: ExtHostDeps) {
 
 /** The open folder changed. */
 export function extHostFoldersChanged() {
+  // Local <-> remote, or another .code-workspace: a new host, like VS Code reloads the window.
+  if (procId !== null && hostMode && hostMode !== wantedMode()) {
+    setTimeout(() => restartExtensionHost(), 0);
+    return;
+  }
+  // Not running (e.g. no Node.js on this PC) but a remote folder was opened: try there.
+  if (procId === null && startedOnce && status !== "starting" && hostMode !== wantedMode()) {
+    setTimeout(() => startExtensionHost(), 0);
+    return;
+  }
   hostNotify("workspace.folders", { folders: folders() });
 }
 

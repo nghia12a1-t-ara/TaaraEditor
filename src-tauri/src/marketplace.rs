@@ -173,6 +173,35 @@ pub async fn marketplace_install(app: AppHandle, namespace: String, name: String
     .await
 }
 
+/// For an extension with one build per platform on Open VSX, download the
+/// `target` build (e.g. `linux-x64`) of `version` to `dest`. Returns false when
+/// the extension is not on Open VSX, is platform-neutral, or has no such build.
+pub(crate) fn platform_vsix(agent: &ureq::Agent, id: &str, version: &str, target: &str, dest: &std::path::Path) -> Result<bool, String> {
+    let Some((ns, n)) = id.split_once('.') else { return Ok(false) };
+    let (Ok(ns), Ok(n), Ok(v)) = (check_id(ns), check_id(n), check_id(version)) else { return Ok(false) };
+    let Ok(d) = get_json(agent, &format!("{API}/{ns}/{n}/{v}")) else { return Ok(false) };
+    let Some(targets) = d.get("downloads").and_then(Value::as_object) else { return Ok(false) };
+    if !targets.contains_key(target) || (targets.len() == 1 && targets.contains_key("universal")) {
+        return Ok(false);
+    }
+    let d = get_json(agent, &format!("{API}/{ns}/{n}/{target}/{v}"))?;
+    let expected = agent
+        .get(&api_file(&d, "sha256")?)
+        .call()
+        .map_err(http_error)?
+        .into_string()
+        .map_err(|e| e.to_string())?
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if expected.len() != 64 {
+        return Err("Open VSX did not return a valid SHA-256 checksum".into());
+    }
+    download_verified(agent, &api_file(&d, "download")?, &expected, dest, MAX_VSIX_BYTES)?;
+    Ok(true)
+}
+
 /// Download `url` to `dest`, failing unless its SHA-256 equals `expected`
 /// (lower-case hex) and it is at most `max_bytes` long.
 pub(crate) fn download_verified(agent: &ureq::Agent, url: &str, expected: &str, dest: &std::path::Path, max_bytes: u64) -> Result<(), String> {
