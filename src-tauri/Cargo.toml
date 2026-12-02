@@ -1,6 +1,6 @@
 [package]
 name = "taara-editor"
-version = "0.2.0"
+version = "0.2.1"
 description = "Taara Editor - lightweight code editor for embedded developers"
 authors = ["Taara MCU team"]
 edition = "2021"
