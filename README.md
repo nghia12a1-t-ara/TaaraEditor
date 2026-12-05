@@ -21,7 +21,7 @@ Help → Welcome Tour.
 | Area | What you get |
 |------|--------------|
 | Editing | Monaco: multi-cursor, find/replace with regex, folding, bracket colorization, minimap, sticky scroll, word-based completion |
-| Files | Open file/folder, tabs (drag to reorder, middle-click to close), dirty markers, Save/Save As/Save All, encodings (UTF-8, UTF-8 BOM, UTF-16 LE/BE, Windows-1252), CRLF/LF |
+| Files | Open file/folder, tabs (drag to reorder, middle-click to close), dirty markers, Save/Save As/Save All, encodings (UTF-8, UTF-8 BOM, UTF-16 LE/BE, Windows-1252), CRLF/LF. **Open Recent** (folders and files), **Reopen Closed Editor** (Ctrl+Shift+T). One window: opening a file from Windows ("Open with", double-click) adds a tab to the running editor |
 | Explorer | Lazy file tree, new file/folder, rename, copy path, reveal active file. **Multi-root workspaces**: open a VS Code `.code-workspace` file (File → Open Workspace from File…, also from extensions), Add / Remove Folder to Workspace, workspace settings |
 | Search | VS Code-style Search view: regex / case / whole word, **Replace** (preserve case, `$1` groups, live preview, per match / per file / all), files to include / exclude globs, open-editors-only, `.gitignore` toggle, searches unsaved editor content, parallel and cancellable. Quick Open (Ctrl+P) |
 | Code navigation | Workspace symbol index in Rust (incremental, parallel): Go to Definition / Peek (F12, Ctrl+Click) for functions, prototypes, macros, enum members, typedefs, globals and struct fields; definition → declaration jump; `#include` navigation; Find All References (Shift+F12); Go to Symbol in Workspace (Ctrl+T) and in File (Ctrl+R); Function List; clickable breadcrumb (a folder lists its folders and files, expandable in place; the file or symbol lists the file's symbols; type to filter) |
@@ -37,6 +37,9 @@ Help → Welcome Tour.
 | Extensions | Search and install from the [Open VSX](https://open-vsx.org) marketplace (Ctrl+Shift+X), or install a local `.vsix` (button, drag & drop, double-click). Uses the extension's themes, grammars, languages and snippets |
 | Toolbar | Notepad++-style toggles in the menu bar row: Word Wrap, Show All Characters (spaces, tabs and `CRLF`/`LF` markers), Function List |
 | Updates | Checks GitHub Releases a few seconds after startup (can be turned off in the welcome tour) and shows **⇧ Update x.y.z** in the status bar; Help → Check for Updates… on demand. Install and Restart / Skip This Version / Later. Updates are signed and verified before installing |
+| Hot exit | Like Notepad++: unsaved changes and untitled tabs are backed up a second after each edit, quitting doesn't ask to save, and the next start (also after a crash or power loss) reopens them with their changes. Turn it off in File → Preferences → Hot Exit (then quitting asks about each unsaved file) |
+| Files changed outside | Open files reload when another program changes them. If the tab has unsaved changes, a notification offers **Compare** (disk ↔ your version) / Reload / Keep; saving over a newer file asks first. A file deleted on disk keeps its content, its tab is struck through and marked unsaved |
+| Navigation | **Go Back / Go Forward** (Alt+Left / Alt+Right, mouse back / forward buttons) through the places you jumped to, across files |
 | Session | Window size/position, open folder, open files, active tab, panels, theme and preferences are restored |
 
 The symbol parser is a fast heuristic written in TypeScript ([src/symbols.ts](src/symbols.ts)).
@@ -108,10 +111,11 @@ so only published (non-draft, non-prerelease) releases are offered.
 |--------|----------|
 | New File / Open File / Open Folder | Ctrl+N / Ctrl+O / Ctrl+Shift+O |
 | Save / Save As / Save All | Ctrl+S / Ctrl+Shift+S / Ctrl+Alt+S |
-| Close Tab / Switch Tabs | Ctrl+W / Ctrl+1…9, Ctrl+Tab |
+| Close Tab / Reopen Closed Tab / Switch Tabs | Ctrl+W / Ctrl+Shift+T / Ctrl+1…9, Ctrl+Tab |
 | Find / Replace / Find in Files / Replace in Files | Ctrl+F / Ctrl+H / Ctrl+Shift+F / Ctrl+Shift+H |
 | Quick Open / Command Palette | Ctrl+P / Ctrl+Shift+P |
 | Go to Line / Symbol in File / Symbol in Workspace | Ctrl+G / Ctrl+R / Ctrl+T |
+| Go Back / Go Forward | Alt+Left / Alt+Right |
 | Go to Definition / Peek / References | F12 or Ctrl+Click / Alt+F12 / Shift+F12 |
 | Toggle Sidebar / Function List | Ctrl+B / Ctrl+Alt+O |
 | Split Editor (move tab to the other group) | Ctrl+\ |
@@ -129,6 +133,7 @@ so only published (non-draft, non-prerelease) releases are offered.
 
 - `%APPDATA%\com.taaramcu.editor\settings.json` stores settings and the session.
 - `%LOCALAPPDATA%\com.taaramcu.editor\extensions\<publisher>.<name>-<version>\` stores unpacked extensions.
+- `%LOCALAPPDATA%\com.taaramcu.editor\backups\` holds hot exit backups of unsaved content (removed once saved or closed).
 
 ## Project structure
 
@@ -154,6 +159,9 @@ TaaraEditor/
 │   ├── git.ts                  # Git status, operations, editor gutter
 │   ├── line-diff.ts            # Myers line diff for the gutter
 │   ├── text-search.ts          # Search / replace in open editors (unsaved content)
+│   ├── hot-exit.ts             # Backups of unsaved content, restored on the next start
+│   ├── file-conflicts.ts       # Files changed on disk while they have unsaved edits
+│   ├── nav-history.ts          # Go Back / Go Forward
 │   ├── updater.ts              # Update check / download / install (GitHub Releases)
 │   └── ui/                     # Explorer, search, extensions, outline, status bar, menus, quick pick, welcome tour
 ├── scripts/
@@ -175,6 +183,7 @@ TaaraEditor/
     ├── src/extensions.rs       # .vsix install/uninstall/list, package.nls.json resolution
     ├── src/marketplace.rs      # Open VSX search / manifest / verified download
     ├── src/settings.rs         # settings.json persistence
+    ├── src/backup.rs           # Hot exit backups of unsaved content
     └── tauri.conf.json         # Window + NSIS installer config
 ```
 

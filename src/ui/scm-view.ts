@@ -246,6 +246,32 @@ export function closeDiff() {
  * or index vs HEAD (staged), like VS Code.
  */
 export async function openDiff(f: g.GitFile, staged: boolean) {
+  const root = g.gitStatus()?.root ?? "";
+  const lang = languageForPath(f.path);
+  // Left side: HEAD for staged changes, the index for unstaged ones.
+  const left = (await invoke<string | null>("git_show", { root, rev: staged ? "HEAD" : "", path: f.path })) ?? "";
+  let right: monaco.editor.ITextModel | string;
+  if (staged) right = (await invoke<string | null>("git_show", { root, rev: "", path: f.path })) ?? "";
+  else {
+    // Working tree: the open editor model (live, editable) or the file on disk.
+    const doc = editors.findByPath(f.path);
+    right = doc ? doc.model : (await invoke<{ content: string }>("read_text_file", { path: f.path }).catch(() => ({ content: "" }))).content;
+  }
+  showTextDiff({
+    title: `${basename(f.path)} (${staged ? "Index ↔ HEAD" : "Working Tree ↔ Index"})`,
+    original: left,
+    modified: right,
+    language: lang,
+    readOnly: staged || typeof right === "string",
+    open: () => editors.open(f.path),
+  });
+}
+
+/**
+ * Side-by-side diff overlay over the editor area. `modified` may be a live document model
+ * (edits in the diff go straight to the document) or plain text.
+ */
+export function showTextDiff(o: { title: string; original: string; modified: monaco.editor.ITextModel | string; language: string; readOnly: boolean; open?: () => void }) {
   const area = document.getElementById("editor-area")!;
   if (!diffHost) {
     const editorEl = h("div", { class: "diff-editor" });
@@ -277,32 +303,21 @@ export async function openDiff(f: g.GitFile, staged: boolean) {
     });
   }
   closeDiff();
-  const root = g.gitStatus()?.root ?? "";
-  const lang = languageForPath(f.path);
-  // Left side: HEAD for staged changes, the index for unstaged ones.
-  const left = (await invoke<string | null>("git_show", { root, rev: staged ? "HEAD" : "", path: f.path })) ?? "";
-  let right: monaco.editor.ITextModel;
-  if (staged) {
-    right = monaco.editor.createModel((await invoke<string | null>("git_show", { root, rev: "", path: f.path })) ?? "", lang);
-    diffModels.push(right);
-  } else {
-    // Working tree: the open editor model (live, editable) or the file on disk.
-    const doc = editors.findByPath(f.path);
-    if (doc) right = doc.model;
-    else {
-      const text = await invoke<{ content: string }>("read_text_file", { path: f.path }).catch(() => ({ content: "" }));
-      right = monaco.editor.createModel(text.content, lang);
-      diffModels.push(right);
-    }
-  }
-  const original = monaco.editor.createModel(left, lang);
+  const original = monaco.editor.createModel(o.original, o.language);
   diffModels.push(original);
-  diffEditor!.setModel({ original, modified: right });
-  diffEditor!.updateOptions({ readOnly: staged || !editors.findByPath(f.path) });
-  diffHost!.querySelector<HTMLElement>(".diff-title")!.textContent = `${basename(f.path)} (${staged ? "Index ↔ HEAD" : "Working Tree ↔ Index"})`;
-  diffHost!.querySelector<HTMLElement>(".diff-open")!.onclick = () => {
+  let modified: monaco.editor.ITextModel;
+  if (typeof o.modified === "string") {
+    modified = monaco.editor.createModel(o.modified, o.language);
+    diffModels.push(modified);
+  } else modified = o.modified;
+  diffEditor!.setModel({ original, modified });
+  diffEditor!.updateOptions({ readOnly: o.readOnly });
+  diffHost!.querySelector<HTMLElement>(".diff-title")!.textContent = o.title;
+  const openBtn = diffHost!.querySelector<HTMLElement>(".diff-open")!;
+  openBtn.style.display = o.open ? "" : "none";
+  openBtn.onclick = () => {
     closeDiff();
-    editors.open(f.path);
+    o.open?.();
   };
   diffHost!.style.display = "";
   setTimeout(() => diffEditor!.getModifiedEditor().focus(), 50);

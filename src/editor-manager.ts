@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { message, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { monaco, languageForPath } from "./monaco-setup";
 import { api, basename, dirname, errorMessage, samePath } from "./api";
-import { settings } from "./settings";
+import { addRecentFile, saveSettings, settings } from "./settings";
 import { extractSymbols, type Sym } from "./symbols";
 import { isRemote, remotePath } from "./remote";
 import { fileIcon, onIconThemeChange } from "./file-icons";
@@ -28,7 +28,28 @@ export interface Doc {
   diskStamp?: string;
   /** Editor group: 1 = main (left, default), 2 = right. */
   group?: 1 | 2;
+  /** Hot exit backup of the unsaved content (hot-exit.ts): its id and the model version it holds. */
+  backupId?: string;
+  backupVersion?: number;
+  /** The file was deleted on disk while open; the content is kept and the tab marked. */
+  deleted?: boolean;
+  /** Model version when the file was deleted, if the doc had no unsaved changes then. */
+  cleanWhenDeleted?: number;
+  /** Disk stamp of an outside change the user was told about while the doc had unsaved edits. */
+  conflictStamp?: string;
 }
+
+/** What hot exit stores for an unsaved document. */
+export interface DocBackup {
+  path: string | null;
+  title: string;
+  language: string;
+  encoding: string;
+  content: string;
+}
+
+/** Answer to "the file changed on disk since you opened it" when saving. */
+export type SaveConflictAnswer = "overwrite" | "cancel";
 
 /** A non-text tab in the editor area (extension webview panels). */
 export interface ExtraTab {
@@ -51,6 +72,8 @@ export interface RevealOptions {
   column?: number;
   endColumn?: number;
   focus?: boolean;
+  /** Don't show an error dialog when the file can't be read. */
+  silent?: boolean;
 }
 
 type Listener = () => void;
@@ -246,7 +269,7 @@ class EditorManager {
       try {
         file = await api.readTextFile(path);
       } catch (e) {
-        await message(`Cannot open ${path}\n\n${errorMessage(e)}`, { title: "Taara Editor", kind: "error" });
+        if (!reveal.silent) await message(`Cannot open ${path}\n\n${errorMessage(e)}`, { title: "Taara Editor", kind: "error" });
         return null;
       }
       // Another await may have opened it meanwhile.
@@ -269,6 +292,7 @@ class EditorManager {
         this.docs.push(doc);
         this.emit("docs");
         this.updateStamp(doc);
+        this.addRecent(path);
       }
     }
     this.activate(doc);
@@ -283,16 +307,82 @@ class EditorManager {
     return doc;
   }
 
-  newUntitled(language = "plaintext") {
-    const n = ++this.untitled;
-    const uri = monaco.Uri.from({ scheme: "untitled", path: `Untitled-${n}` });
+  newUntitled(language = "plaintext", opts: { title?: string; focus?: boolean } = {}) {
+    // Keep the numbering of restored "Untitled-N" tabs unique.
+    const restored = /^Untitled-(\d+)$/.exec(opts.title ?? "");
+    if (restored) this.untitled = Math.max(this.untitled, Number(restored[1]));
+    let title = opts.title;
+    if (!title || this.docs.some((d) => !d.path && d.title === title)) title = `Untitled-${++this.untitled}`;
+    const uri = monaco.Uri.from({ scheme: "untitled", path: title });
+    monaco.editor.getModel(uri)?.dispose();
     const model = monaco.editor.createModel("", language, uri);
-    const doc: Doc = { uri, path: null, title: `Untitled-${n}`, model, viewState: null, encoding: "utf-8", savedVersion: model.getAlternativeVersionId(), group: this.activeGroup === 2 && !this.activeRight ? 2 : 1 };
+    const doc: Doc = { uri, path: null, title, model, viewState: null, encoding: "utf-8", savedVersion: model.getAlternativeVersionId(), group: this.activeGroup === 2 && !this.activeRight ? 2 : 1 };
     this.docs.push(doc);
     this.emit("docs");
     this.activate(doc);
-    this.editor.focus();
+    if (opts.focus !== false) this.editor.focus();
     return doc;
+  }
+
+  /**
+   * Reopen unsaved content from a hot exit backup: over the file if it can still be read
+   * (so undo goes back to the version on disk), or in a tab of its own.
+   */
+  async restoreBackup(b: DocBackup): Promise<Doc> {
+    let doc: Doc | null = null;
+    if (b.path) {
+      doc = this.findByPath(b.path) ?? (await this.open(b.path, { focus: false, silent: true }));
+      if (!doc) {
+        // The file is gone (or the SSH host is unreachable): keep the content under its path.
+        const uri = uriFor(b.path);
+        monaco.editor.getModel(uri)?.dispose();
+        const model = monaco.editor.createModel(b.content, languageForPath(b.path), uri);
+        doc = { uri, path: b.path, title: basename(b.path), model, viewState: null, encoding: b.encoding, savedVersion: -1, deleted: !isRemote(b.path), group: 1 };
+        this.docs.push(doc);
+        this.emit("docs");
+        this.activate(doc);
+        return doc;
+      }
+    } else doc = this.newUntitled(b.language, { title: b.title, focus: false });
+    const model = doc.model;
+    if (model.getValue() !== b.content) {
+      model.pushStackElement();
+      model.pushEditOperations([], [{ range: model.getFullModelRange(), text: b.content }], () => null);
+      model.pushStackElement();
+    }
+    doc.encoding = b.encoding;
+    this.renderTabs();
+    this.emit("content");
+    return doc;
+  }
+
+  // ---------------------------------------------------------------- recent / closed editors
+
+  private addRecent(path: string) {
+    addRecentFile(path);
+    saveSettings();
+  }
+
+  /** Recently closed files, newest last (Reopen Closed Editor). */
+  private closed: { path: string; viewState: monaco.editor.ICodeEditorViewState | null; group: 1 | 2 }[] = [];
+
+  get canReopenClosed() {
+    return this.closed.length > 0;
+  }
+
+  /** Ctrl+Shift+T: reopen the last closed file where it was. */
+  async reopenClosed() {
+    while (this.closed.length) {
+      const c = this.closed.pop()!;
+      if (this.findByPath(c.path)) continue;
+      const doc = await this.open(c.path, { focus: false, silent: true });
+      if (!doc) continue;
+      const ed = this.editorShowing(doc);
+      if (c.viewState && ed) ed.restoreViewState(c.viewState);
+      if (c.group === 2 && doc.group !== 2) this.moveDoc(doc, 2);
+      this.editor.focus();
+      return;
+    }
   }
 
   activate(doc: Doc) {
@@ -427,6 +517,12 @@ class EditorManager {
   async close(doc: Doc | null = this.active): Promise<boolean> {
     if (!doc) return true;
     if (!(await this.confirmSave(doc))) return false;
+    if (doc.path) {
+      const ed = this.editorShowing(doc);
+      this.closed = this.closed.filter((c) => !samePath(c.path, doc.path!));
+      this.closed.push({ path: doc.path, viewState: ed ? ed.saveViewState() : doc.viewState, group: doc.group ?? 1 });
+      if (this.closed.length > 30) this.closed.shift();
+    }
     const i = this.groupDocs(doc.group ?? 1).indexOf(doc);
     this.docs.splice(this.docs.indexOf(doc), 1);
     if (doc.group === 2) {
@@ -482,9 +578,16 @@ class EditorManager {
     return true;
   }
 
+  /** Asked before saving over a file that changed on disk since Taara read it (file-conflicts.ts). */
+  saveConflictHandler: ((doc: Doc) => Promise<SaveConflictAnswer>) | null = null;
+
   async save(doc: Doc | null = this.active): Promise<boolean> {
     if (!doc) return false;
     if (!doc.path) return this.saveAs(doc);
+    if (doc.diskStamp && !doc.deleted && !isRemote(doc.path) && this.saveConflictHandler) {
+      const [st] = await invoke<([number, number] | null)[]>("stat_files", { paths: [doc.path] }).catch(() => [null]);
+      if (st && `${st[0]}:${st[1]}` !== doc.diskStamp && (await this.saveConflictHandler(doc)) === "cancel") return false;
+    }
     try {
       this.saving.add(doc);
       try {
@@ -493,6 +596,8 @@ class EditorManager {
         this.saving.delete(doc);
       }
       doc.savedVersion = doc.model.getAlternativeVersionId();
+      doc.deleted = false;
+      doc.conflictStamp = undefined;
       await this.updateStamp(doc);
       const saved = doc.path;
       this.savedListeners.forEach((l) => l(saved));
@@ -542,28 +647,84 @@ class EditorManager {
       for (let i = 0; i < docs.length; i++) {
         const doc = docs[i];
         const st = stats[i];
-        if (!st || !this.docs.includes(doc)) continue;
+        if (!this.docs.includes(doc) || this.saving.has(doc)) continue;
+        if (!st) {
+          // Deleted (or moved) outside Taara: keep the content, mark the tab, make it unsaved.
+          if (!doc.deleted) {
+            doc.deleted = true;
+            doc.cleanWhenDeleted = this.isDirty(doc) ? undefined : doc.model.getAlternativeVersionId();
+            doc.savedVersion = -1;
+            this.renderTabs();
+            this.emit("content");
+          }
+          continue;
+        }
         const stamp = `${st[0]}:${st[1]}`;
-        if (stamp === doc.diskStamp || this.saving.has(doc)) continue;
+        if (doc.deleted) {
+          // Back again (e.g. a git checkout or an editor that saves by delete + rename).
+          doc.deleted = false;
+          const file = await api.readTextFile(doc.path!).catch(() => null);
+          if (file && file.content === doc.model.getValue()) {
+            doc.diskStamp = stamp;
+            doc.savedVersion = doc.model.getAlternativeVersionId();
+            this.renderTabs();
+            this.emit("content");
+            continue;
+          }
+          // Not edited since it disappeared (a tool that saves by delete + rename): reload.
+          if (doc.cleanWhenDeleted === doc.model.getAlternativeVersionId()) doc.savedVersion = doc.cleanWhenDeleted;
+          this.renderTabs();
+        }
+        if (stamp === doc.diskStamp) continue;
+        if (this.isDirty(doc)) {
+          // Keep the user's unsaved edits, but tell them (once per outside change).
+          if (doc.conflictStamp !== stamp) {
+            doc.conflictStamp = stamp;
+            this.conflictListeners.forEach((l) => l(doc));
+          }
+          continue;
+        }
         doc.diskStamp = stamp;
-        if (this.isDirty(doc)) continue; // keep the user's unsaved edits
-        const file = await api.readTextFile(doc.path!).catch(() => null);
-        if (!file || file.content === doc.model.getValue()) continue;
-        const model = doc.model;
-        model.pushStackElement();
-        model.pushEditOperations([], [{ range: model.getFullModelRange(), text: file.content }], () => null);
-        model.pushStackElement();
-        doc.encoding = file.encoding;
-        doc.savedVersion = model.getAlternativeVersionId();
-        this.renderTabs();
-        this.emit("content");
-        this.reloadedListeners.forEach((l) => l(doc));
+        await this.reloadFromDisk(doc);
       }
     } catch {
       /* stat failed; try again next time */
     } finally {
       this.checking = false;
     }
+  }
+
+  /**
+   * Replace the document's content with the file on disk (one undo step) and mark it saved.
+   * Returns false if the file can't be read.
+   */
+  async reloadFromDisk(doc: Doc): Promise<boolean> {
+    if (!doc.path) return false;
+    const file = await api.readTextFile(doc.path).catch(() => null);
+    if (!file || !this.docs.includes(doc)) return false;
+    const model = doc.model;
+    const changed = file.content !== model.getValue();
+    if (changed) {
+      model.pushStackElement();
+      model.pushEditOperations([], [{ range: model.getFullModelRange(), text: file.content }], () => null);
+      model.pushStackElement();
+    }
+    doc.encoding = file.encoding;
+    doc.savedVersion = model.getAlternativeVersionId();
+    doc.deleted = false;
+    doc.conflictStamp = undefined;
+    await this.updateStamp(doc);
+    this.renderTabs();
+    this.emit("content");
+    if (changed) this.reloadedListeners.forEach((l) => l(doc));
+    return true;
+  }
+
+  private conflictListeners: ((doc: Doc) => void)[] = [];
+
+  /** A document with unsaved changes was changed on disk by another program. */
+  onConflict(l: (doc: Doc) => void) {
+    this.conflictListeners.push(l);
   }
 
   private reloadedListeners: ((doc: Doc) => void)[] = [];
@@ -597,7 +758,10 @@ class EditorManager {
     }
     old.dispose();
     doc.savedVersion = -1;
+    doc.deleted = false;
+    doc.diskStamp = undefined;
     const ok = await this.save(doc);
+    if (ok) this.addRecent(target);
     this.emit("active");
     this.emit("docs");
     return ok;
@@ -939,8 +1103,8 @@ class EditorManager {
     const tab = h(
       "div",
       {
-        class: `tab${shown ? " active" : ""}${dirty ? " dirty" : ""}`,
-        title: doc.path ?? doc.title,
+        class: `tab${shown ? " active" : ""}${dirty ? " dirty" : ""}${doc.deleted ? " deleted" : ""}`,
+        title: `${doc.path ?? doc.title}${doc.deleted ? " (deleted from disk)" : ""}`,
         draggable: "true",
       },
       fileIcon(doc.title),
@@ -972,6 +1136,7 @@ class EditorManager {
           { label: "Close", shortcut: "Ctrl+W", action: () => this.close(doc) },
           { label: "Close Others", action: () => this.closeOthers(doc) },
           { label: "Close All", action: () => this.closeAll() },
+          { label: "Reopen Closed Editor", shortcut: "Ctrl+Shift+T", disabled: !this.canReopenClosed, action: () => this.reopenClosed() },
           "-",
           doc.group === 2
             ? { label: "Move to Main Group", shortcut: "Ctrl+\\", action: () => this.moveDoc(doc, 1) }

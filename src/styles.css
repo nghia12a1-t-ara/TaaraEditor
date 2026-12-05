@@ -442,6 +442,11 @@ button {
 
 .tab:hover .tab-close,
 .tab.active .tab-close,
+/* The file was deleted on disk while open (content kept, like VS Code). */
+.tab.deleted .tab-label {
+  text-decoration: line-through;
+  opacity: 0.8;
+}
 .tab.dirty .tab-close {
   visibility: visible;
 }

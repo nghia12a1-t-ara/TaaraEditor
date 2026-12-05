@@ -1,3 +1,4 @@
+mod backup;
 mod debug;
 mod extensions;
 mod exthost;
@@ -18,15 +19,22 @@ mod tasks;
 mod webview;
 mod win;
 
+/// File and folder arguments (not flags) as absolute paths; relative ones are resolved
+/// against `cwd` (the second instance's working folder) or the current folder.
+fn paths_from_args(args: impl Iterator<Item = String>, cwd: Option<&str>) -> Vec<String> {
+    args.filter(|a| !a.starts_with('-'))
+        .filter_map(|a| match cwd {
+            Some(dir) => std::fs::canonicalize(std::path::Path::new(dir).join(&a)).ok(),
+            None => std::fs::canonicalize(&a).ok(),
+        })
+        .map(|p| fs_cmds::display_path(&p))
+        .collect()
+}
+
 /// Paths passed on the command line (e.g. "Open with Taara Editor").
 #[tauri::command]
 fn get_startup_paths() -> Vec<String> {
-    std::env::args()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .filter_map(|a| std::fs::canonicalize(&a).ok())
-        .map(|p| fs_cmds::display_path(&p))
-        .collect()
+    paths_from_args(std::env::args().skip(1), None)
 }
 
 /// Stop clangd, terminals and debug servers (before the updater replaces the
@@ -42,6 +50,20 @@ fn stop_child_processes(app: tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be the first plugin: a second launch ("Open with", double-click on a file)
+        // hands its paths to the running window instead of opening another one.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            use tauri::{Emitter, Manager};
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            let paths = paths_from_args(argv.into_iter().skip(1), Some(&cwd));
+            if !paths.is_empty() {
+                let _ = app.emit("open-paths", paths);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -118,6 +140,9 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            backup::backup_write,
+            backup::backup_delete,
+            backup::backup_list,
             settings::load_settings,
             settings::save_settings,
             exthost::node_find,

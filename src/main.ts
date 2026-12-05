@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
+import { listen } from "@tauri-apps/api/event";
 import { ask, message, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { monaco } from "./monaco-setup";
 import { api, basename, errorMessage, relativePath, samePath } from "./api";
@@ -10,6 +11,9 @@ import { allThemes, applyTheme, onThemeScopes } from "./themes";
 import { BUILTIN_ICON_THEME, NO_ICON_THEME, allIconThemes, applyIconTheme, refreshFileIcons } from "./file-icons";
 import { loadExtensions } from "./extension-host";
 import { editors } from "./editor-manager";
+import { clearBackups, flushBackups, initHotExit, restoreBackups } from "./hot-exit";
+import { initFileConflicts } from "./file-conflicts";
+import { canGoBack, canGoForward, goBack, goForward, initNavHistory } from "./nav-history";
 import { type SymbolKind } from "./symbols";
 import { clangdDetails, clangdState, installClangd, onClangdStatus, registerClangdProviders, startClangd } from "./clangd";
 import { goToWorkspaceSymbol, indexWorkspace, initIndexing, onIndexStatus, registerNavigation } from "./navigation";
@@ -634,9 +638,7 @@ async function openPaths(paths: string[]) {
 async function quickOpen() {
   const root = settings.session.folder;
   if (!root) {
-    const recent = settings.recentFolders.map((p) => ({ label: basename(p), description: p, value: p }));
-    const folder = await showQuickPick(recent, { placeholder: "Open a recent folder" });
-    if (folder) openFolder(folder);
+    openRecent();
     return;
   }
   const file = await showQuickPick(
@@ -648,6 +650,31 @@ async function quickOpen() {
     { placeholder: "Search files by name", matchOn: (i) => i.label },
   );
   if (file) editors.open(file);
+}
+
+/** Recently opened folders and files in a quick pick. */
+async function openRecent() {
+  const items = [
+    ...settings.recentFolders.map((p) => ({ label: basename(p), description: p, detail: "folder", value: { path: p, folder: true } })),
+    ...settings.recentFiles.map((p) => ({ label: basename(p), description: p, value: { path: p, folder: false } })),
+  ];
+  const picked = await showQuickPick(items, { placeholder: items.length ? "Open a recent folder or file" : "Nothing opened recently" });
+  if (picked) {
+    if (picked.folder) openFolder(picked.path);
+    else editors.open(picked.path);
+  }
+}
+
+/**
+ * Before the window closes or the updater restarts it. With hot exit, unsaved changes are
+ * backed up instead of asking; without it (or if a backup can't be written) the user is
+ * asked about each unsaved file, and nothing is restored next time.
+ */
+async function prepareQuit(): Promise<boolean> {
+  if (settings.hotExit && (await flushBackups())) return true;
+  if (!(await editors.confirmAll())) return false;
+  await clearBackups();
+  return true;
 }
 
 async function pickTheme() {
@@ -804,6 +831,14 @@ function registerCommands() {
   command("file.saveAll", "File: Save All", "Ctrl+Alt+S", () => editors.saveAll());
   command("file.close", "View: Close Editor", "Ctrl+W", () => editors.close());
   command("file.closeAll", "View: Close All Editors", "Ctrl+Shift+W", () => editors.closeAll());
+  command("file.reopenClosed", "View: Reopen Closed Editor", "Ctrl+Shift+T", () => editors.reopenClosed());
+  command("file.openRecent", "File: Open Recent...", undefined, openRecent);
+  command("file.hotExit", "Preferences: Toggle Hot Exit (Restore Unsaved Changes)", undefined, () => {
+    settings.hotExit = !settings.hotExit;
+    saveSettings();
+  });
+  command("go.back", "Go Back", "Alt+Left", goBack);
+  command("go.forward", "Go Forward", "Alt+Right", goForward);
   command("file.quickOpen", "Go to File...", "Ctrl+P", quickOpen);
   command("file.exit", "File: Exit", undefined, () => appWindow.close());
   command("edit.find", "Edit: Find", "Ctrl+F", () => editorAction("actions.find"));
@@ -949,10 +984,21 @@ function buildMenuBar() {
         item("remote.connect", "Open Remote Folder (SSH)..."),
         {
           label: "Open Recent",
-          submenu: () =>
-            settings.recentFolders.length
-              ? [...settings.recentFolders.map((p) => ({ label: p, action: () => openFolder(p) })), "-", { label: "Clear Recently Opened", action: () => ((settings.recentFolders = []), saveSettings(), renderWelcome()) }]
-              : [{ label: "(empty)", disabled: true }],
+          submenu: () => {
+            const folders: MenuItem[] = settings.recentFolders.map((p) => ({ label: p, action: () => openFolder(p) }));
+            const files: MenuItem[] = settings.recentFiles.map((p) => ({ label: p, action: () => editors.open(p) }));
+            if (!folders.length && !files.length) return [{ label: "(empty)", disabled: true }];
+            return [
+              item("file.reopenClosed", "Reopen Closed Editor", { disabled: !editors.canReopenClosed }),
+              item("file.openRecent", "More..."),
+              "-",
+              ...folders,
+              ...(folders.length && files.length ? ["-" as const] : []),
+              ...files,
+              "-",
+              { label: "Clear Recently Opened", action: () => ((settings.recentFolders = []), (settings.recentFiles = []), saveSettings(), renderWelcome()) },
+            ];
+          },
         },
         item("file.addFolderToWorkspace", "Add Folder to Workspace...", { disabled: !settings.session.folder }),
         "-",
@@ -960,7 +1006,18 @@ function buildMenuBar() {
         item("file.saveAs", undefined, { disabled: !editors.active }),
         item("file.saveAll", undefined, { disabled: !editors.dirtyDocs.length }),
         "-",
-        { label: "Preferences", submenu: [item("view.theme", "Color Theme..."), item("view.iconTheme", "File Icon Theme..."), item("view.zoomIn"), item("view.zoomOut"), item("view.zoomReset")] },
+        {
+          label: "Preferences",
+          submenu: () => [
+            item("view.theme", "Color Theme..."),
+            item("view.iconTheme", "File Icon Theme..."),
+            item("view.zoomIn"),
+            item("view.zoomOut"),
+            item("view.zoomReset"),
+            "-",
+            item("file.hotExit", "Hot Exit (Restore Unsaved Changes)", { checked: settings.hotExit }),
+          ],
+        },
         "-",
         item("file.close", undefined, { disabled: !editors.active }),
         item("file.closeFolder", undefined, { disabled: !settings.session.folder }),
@@ -1013,6 +1070,9 @@ function buildMenuBar() {
     {
       label: "Go",
       items: () => [
+        item("go.back", undefined, { disabled: !canGoBack() }),
+        item("go.forward", undefined, { disabled: !canGoForward() }),
+        "-",
         item("file.quickOpen", "Go to File..."),
         item("go.symbol", undefined, { disabled: !editors.active }),
         item("go.workspaceSymbol", undefined, { disabled: !settings.session.folder }),
@@ -1108,6 +1168,8 @@ function installKeybindings() {
   byKey.set("ctrl+shift+f", "edit.findInFiles");
   byKey.set("ctrl+shift+b", "build.build"); // VS Code's build shortcut
   byKey.set("ctrl+shift+=", "view.zoomIn");
+  byKey.set("alt+arrowleft", "go.back");
+  byKey.set("alt+arrowright", "go.forward");
   let chord: string | null = null;
 
   window.addEventListener(
@@ -1231,6 +1293,7 @@ async function main() {
 
   editors.init($("editor-host"), $("tabs"), $("welcome"));
   editors.startDiskWatch();
+  initFileConflicts();
   registerCommands();
   registerLanguageFeatures();
   initIndexing();
@@ -1323,17 +1386,24 @@ async function main() {
   const { folder, openFiles, activeFile, workspaceFile } = settings.session;
   if (folder) await openFolder(workspaceFile ?? folder, false).catch(() => {});
   else explorer.render();
-  for (const f of openFiles) await editors.open(f, { focus: false }).catch(() => {});
+  // Silent: a file that is gone may still come back from its hot exit backup below.
+  for (const f of openFiles) await editors.open(f, { focus: false, silent: true }).catch(() => {});
+  // Unsaved changes and untitled tabs of the last session (hot exit, or a crash).
+  await restoreBackups();
+  initHotExit();
   if (activeFile) {
     const d = editors.findByPath(activeFile);
     if (d) editors.activate(d);
   }
+  initNavHistory();
 
   if (!folder) startClangd(); // openFolder() already started it otherwise
 
   // Files passed on the command line / "Open with".
   const startup = await api.startupPaths().catch(() => []);
   if (startup.length) await openPaths(startup);
+  // ...and by later launches, which hand them to this window (single instance).
+  listen<string[]>("open-paths", (e) => void openPaths(e.payload));
 
   statusBar.render();
   updateTitle();
@@ -1341,7 +1411,7 @@ async function main() {
   onUpdateState(updateStatus);
   initUpdater({
     beforeInstall: async () => {
-      if (!(await editors.confirmAll())) return false;
+      if (!(await prepareQuit())) return false;
       await saveSession();
       await saveSettings(true);
       return true;
@@ -1355,7 +1425,7 @@ async function main() {
   });
 
   await appWindow.onCloseRequested(async (event) => {
-    if (!(await editors.confirmAll())) {
+    if (!(await prepareQuit())) {
       event.preventDefault();
       return;
     }

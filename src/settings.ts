@@ -33,6 +33,10 @@ export interface Settings {
   outlineWidth: number;
   disabledExtensions: string[];
   recentFolders: string[];
+  /** Recently opened files (local or ssh://), newest first. */
+  recentFiles: string[];
+  /** Quit without asking about unsaved changes: they are backed up and restored on the next start. */
+  hotExit: boolean;
   search: SearchSettings;
   clangd: { enabled: boolean; path: string };
   panelVisible: boolean;
@@ -81,6 +85,8 @@ const defaults: Settings = {
   outlineWidth: 240,
   disabledExtensions: [],
   recentFolders: [],
+  recentFiles: [],
+  hotExit: true,
   search: {
     query: "",
     replace: "",
@@ -145,4 +151,8 @@ export function saveSettings(immediate = false): Promise<void> {
 
 export function addRecentFolder(path: string) {
   settings.recentFolders = [path, ...settings.recentFolders.filter((p) => p.toLowerCase() !== path.toLowerCase())].slice(0, 10);
+}
+
+export function addRecentFile(path: string) {
+  settings.recentFiles = [path, ...settings.recentFiles.filter((p) => p.toLowerCase() !== path.toLowerCase())].slice(0, 20);
 }
