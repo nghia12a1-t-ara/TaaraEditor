@@ -2762,3 +2762,242 @@ kbd {
   padding: 6px 8px;
   color: var(--fg-muted);
 }
+
+/* ------------------------------------------------------------ Settings / Keyboard Shortcuts editors */
+.settings-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--ui-font);
+  font-size: 13px;
+}
+.setting-header {
+  padding: 12px 24px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.setting-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  font-size: 14px;
+  background: var(--input-bg);
+  color: var(--input-fg);
+  border: 1px solid var(--input-border);
+  outline: none;
+}
+.setting-search:focus,
+.setting-input:focus {
+  border-color: var(--focus);
+}
+.setting-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 6px;
+  color: var(--fg-muted);
+}
+.setting-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.setting-nav {
+  width: 160px;
+  flex-shrink: 0;
+  padding: 8px 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+}
+.setting-nav-item {
+  padding: 4px 16px;
+  cursor: pointer;
+  color: var(--fg-muted);
+}
+.setting-nav-item:hover {
+  color: var(--fg);
+  background: var(--list-hover);
+}
+.setting-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 24px 24px;
+}
+.setting-group {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 20px 0 6px;
+}
+.setting-row {
+  padding: 8px 10px;
+  border-left: 2px solid transparent;
+  max-width: 800px;
+}
+.setting-row:hover {
+  background: var(--list-hover);
+}
+.setting-row.modified {
+  border-left-color: var(--focus);
+}
+.setting-title {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.setting-cat {
+  color: var(--fg-muted);
+  font-weight: normal;
+}
+.setting-reset {
+  margin-left: 6px;
+}
+.setting-desc {
+  color: var(--fg-muted);
+  margin: 3px 0 6px;
+  white-space: pre-wrap;
+}
+.setting-key {
+  display: none;
+}
+.setting-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.setting-header-row .setting-check {
+  margin: 0;
+}
+.setting-input {
+  min-width: 240px;
+  max-width: 100%;
+  padding: 3px 6px;
+  background: var(--input-bg);
+  color: var(--input-fg);
+  border: 1px solid var(--input-border);
+  outline: none;
+  font-family: inherit;
+  font-size: 13px;
+}
+.setting-input[type="number"] {
+  min-width: 0;
+  width: 100px;
+}
+.setting-error {
+  color: var(--error);
+  margin-top: 3px;
+}
+.setting-error:empty {
+  display: none;
+}
+.setting-button {
+  margin-top: 4px;
+  padding: 4px 10px;
+  background: var(--button-bg);
+  color: var(--button-fg);
+  border: none;
+  cursor: pointer;
+}
+.setting-empty {
+  padding: 20px 0;
+  color: var(--fg-muted);
+}
+.kb-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 24px 24px;
+}
+.kb-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.kb-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+.kb-row td {
+  padding: 4px 8px;
+  vertical-align: middle;
+}
+.kb-row:hover {
+  background: var(--list-hover);
+}
+.kb-row.selected,
+.kb-row:focus {
+  background: var(--list-active);
+  color: var(--list-active-fg);
+  outline: none;
+}
+.kb-actions {
+  width: 76px;
+  white-space: nowrap;
+}
+.kb-actions .icon-button {
+  display: inline-flex;
+  visibility: hidden;
+}
+.kb-row:hover .kb-actions .icon-button,
+.kb-row.selected .kb-actions .icon-button {
+  visibility: visible;
+}
+.kb-id {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+.kb-row.selected .kb-id {
+  color: inherit;
+  opacity: 0.8;
+}
+.kb-key kbd {
+  font-family: var(--ui-font);
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--input-bg);
+  color: var(--fg);
+}
+.kb-none,
+.kb-source {
+  color: var(--fg-muted);
+}
+.kb-row.modified .kb-source {
+  color: var(--focus);
+}
+.kb-conflict {
+  color: var(--error);
+}
+.key-capture-box {
+  padding: 16px;
+  text-align: center;
+}
+.key-capture-title {
+  color: var(--fg-muted);
+  margin-bottom: 12px;
+}
+.key-capture-key {
+  font-size: 18px;
+  font-weight: 600;
+  padding: 8px;
+  border: 1px solid var(--focus);
+  background: var(--input-bg);
+}
+.key-capture-note {
+  margin-top: 10px;
+  color: var(--error);
+}
+.key-capture-note:empty {
+  display: none;
+}
+.status-item.macro-recording {
+  color: #fff;
+  background: #c72e2e;
+}

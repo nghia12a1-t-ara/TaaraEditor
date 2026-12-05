@@ -17,6 +17,15 @@ import { canGoBack, canGoForward, goBack, goForward, initNavHistory } from "./na
 import { applyLineOp, invertCaseSelections, type LineOp } from "./line-ops";
 import * as bookmarks from "./bookmarks";
 import { compareActiveWith, compareWithSelected, selectForCompare, selectedForCompare } from "./compare";
+import { editorPrefOptions } from "./preferences";
+import { initEditorConfig, reapplyEditorConfig } from "./editorconfig";
+import { initSaveParticipants } from "./save-participants";
+import { initAutoSave } from "./autosave";
+import * as macro from "./macro";
+import { comboFromEvent, normalizeBinding } from "./keys";
+import { notify } from "./ui/notifications";
+import { initSettingsEditor, openSettingsEditor } from "./ui/settings-editor";
+import { initKeybindingsEditor, openKeybindingsEditor } from "./ui/keybindings-editor";
 import { invoke } from "@tauri-apps/api/core";
 import { type SymbolKind } from "./symbols";
 import { clangdDetails, clangdState, installClangd, onClangdStatus, registerClangdProviders, startClangd } from "./clangd";
@@ -59,15 +68,22 @@ const appWindow = getCurrentWindow();
 interface Command {
   id: string;
   label: string;
-  key?: string; // display + matching, e.g. "Ctrl+Shift+O"
+  /** Effective key: the user's keybinding (settings.keybindings) or the default. Display form, e.g. "Ctrl+Shift+O". */
+  key?: string;
+  defaultKey?: string;
   run: () => unknown;
 }
 
 const commands = new Map<string, Command>();
+const userKey = (id: string, defaultKey: string | undefined) => (id in settings.keybindings ? settings.keybindings[id] || undefined : defaultKey);
 function command(id: string, label: string, key: string | undefined, run: () => unknown) {
-  commands.set(id, { id, label, key, run });
+  commands.set(id, { id, label, key: userKey(id, key), defaultKey: key, run });
 }
-const exec = (id: string) => commands.get(id)?.run();
+/** Run a command (macros record the ones run while recording). */
+const exec = (id: string) => {
+  const c = commands.get(id);
+  return c ? macro.runTaaraCommand(id, c.run) : undefined;
+};
 /** Commands contributed by extensions (run in the extension host). */
 const extCommandIds = new Set<string>();
 const keyOf = (id: string) => commands.get(id)?.key;
@@ -782,6 +798,63 @@ function goToSymbol() {
   });
 }
 
+/** Apply the editor settings to both editor groups (Settings editor, zoom...). */
+function applyPreferences() {
+  editors.updateOptions(editorPrefOptions());
+  // Editor-wide tab settings reset the documents' own: .editorconfig wins again.
+  reapplyEditorConfig();
+  terminal?.setFontSize(settings.fontSize);
+  refreshEolMarkers();
+  syncToolbar();
+}
+
+/** Change (key = display form, "" removes it) or reset (null) a command's key. */
+function setKeybinding(id: string, key: string | null) {
+  const c = commands.get(id);
+  if (!c) return;
+  if (key === null || key === (c.defaultKey ?? "")) delete settings.keybindings[id];
+  else settings.keybindings[id] = key;
+  c.key = userKey(id, c.defaultKey);
+  saveSettings();
+  rebuildKeybindings();
+}
+
+async function macroRunMultiple() {
+  if (!settings.lastMacro.length) return notify({ severity: "info", message: "Record a macro first (Macro → Start Recording)." });
+  const choice = await showQuickPick(
+    [
+      { label: "Run a number of times…", value: "n" },
+      { label: "Run until the end of the file", value: "eof" },
+    ],
+    { placeholder: "Run the last macro" },
+  );
+  if (!choice) return;
+  if (choice === "eof") {
+    const runs = await macro.play(settings.lastMacro, "eof");
+    if (runs !== undefined) notify({ severity: "info", message: `The macro ran ${runs} time${runs === 1 ? "" : "s"}.` });
+    return;
+  }
+  const n = await showInputBox({ prompt: "How many times? (1 - 100000)", value: "2", validate: (v) => (/^\d+$/.test(v.trim()) && +v >= 1 && +v <= 100000 ? null : "Enter a number from 1 to 100000.") });
+  if (n) await macro.play(settings.lastMacro, Number(n));
+}
+
+async function macroSave() {
+  if (!settings.lastMacro.length) return notify({ severity: "info", message: "Record a macro first (Macro → Start Recording)." });
+  const name = await showInputBox({ prompt: "Name of the macro", validate: (v) => (v.trim() ? null : "Enter a name.") });
+  if (name) macro.saveMacro(name.trim());
+}
+
+async function macroPickSaved(placeholder: string) {
+  if (!settings.macros.length) {
+    notify({ severity: "info", message: "No saved macros: record one, then Macro → Save Current Recorded Macro." });
+    return null;
+  }
+  return showQuickPick(
+    settings.macros.map((m) => ({ label: m.name, description: macro.describeMacro(m.steps), value: m })),
+    { placeholder },
+  );
+}
+
 function setZoom(size: number) {
   settings.fontSize = Math.max(8, Math.min(40, size));
   editors.updateOptions({ fontSize: settings.fontSize });
@@ -1001,6 +1074,30 @@ function registerCommands() {
   command("view.zoomOut", "View: Zoom Out", "Ctrl+-", () => setZoom(settings.fontSize - 1));
   command("view.zoomReset", "View: Reset Zoom", "Ctrl+0", () => setZoom(14));
   command("view.theme", "Preferences: Color Theme", "Ctrl+K Ctrl+T", pickTheme);
+  command("view.settings", "Preferences: Open Settings", "Ctrl+,", () => openSettingsEditor());
+  command("view.keybindings", "Preferences: Open Keyboard Shortcuts", "Ctrl+K Ctrl+S", () => openKeybindingsEditor());
+  command("macro.toggleRecord", "Macro: Start / Stop Recording", "Ctrl+Shift+R", () => macro.toggleRecording());
+  command("macro.play", "Macro: Playback", "Ctrl+Alt+R", () => {
+    if (!settings.lastMacro.length) return notify({ severity: "info", message: "Record a macro first (Macro → Start Recording, Ctrl+Shift+R)." });
+    return macro.play();
+  });
+  command("macro.runMultiple", "Macro: Run a Macro Multiple Times...", undefined, macroRunMultiple);
+  command("macro.save", "Macro: Save Current Recorded Macro...", undefined, macroSave);
+  command("macro.runSaved", "Macro: Run Saved Macro...", undefined, async () => {
+    const m = await macroPickSaved("Macro to run");
+    if (m) await macro.play(m.steps);
+  });
+  command("macro.loadSaved", "Macro: Load Saved Macro as Current...", undefined, async () => {
+    const m = await macroPickSaved("Macro to load (then Playback runs it)");
+    if (m) {
+      settings.lastMacro = structuredClone(m.steps);
+      saveSettings();
+    }
+  });
+  command("macro.deleteSaved", "Macro: Delete Saved Macro...", undefined, async () => {
+    const m = await macroPickSaved("Macro to delete");
+    if (m) macro.deleteMacro(m.name);
+  });
   command("view.iconTheme", "Preferences: File Icon Theme", undefined, pickIconTheme);
   command("view.language", "Change Language Mode", undefined, () => statusBar.pickLanguage());
   command("ext.install", "Extensions: Install from VSIX...", undefined, () => {
@@ -1022,7 +1119,7 @@ function registerCommands() {
 function buildMenuBar() {
   const item = (id: string, label?: string, extra: Partial<Exclude<MenuItem, "-">> = {}): MenuItem => {
     const c = commands.get(id)!;
-    return { label: label ?? c.label.replace(/^[^:]+: /, ""), shortcut: c.key, action: () => c.run(), ...extra };
+    return { label: label ?? c.label.replace(/^[^:]+: /, ""), shortcut: c.key, action: () => exec(id), ...extra };
   };
   createMenuBar($("menubar"), [
     {
@@ -1062,6 +1159,9 @@ function buildMenuBar() {
         {
           label: "Preferences",
           submenu: () => [
+            item("view.settings", "Settings"),
+            item("view.keybindings", "Keyboard Shortcuts"),
+            "-",
             item("view.theme", "Color Theme..."),
             item("view.iconTheme", "File Icon Theme..."),
             item("view.zoomIn"),
@@ -1261,6 +1361,24 @@ function buildMenuBar() {
       ],
     },
     {
+      label: "Macro",
+      items: () => [
+        item("macro.toggleRecord", macro.isRecording() ? "Stop Recording" : "Start Recording"),
+        item("macro.play", "Playback", { disabled: macro.isRecording() || !macro.hasMacro() || !editors.active }),
+        item("macro.runMultiple", "Run a Macro Multiple Times...", { disabled: macro.isRecording() || !macro.hasMacro() || !editors.active }),
+        item("macro.save", "Save Current Recorded Macro...", { disabled: macro.isRecording() || !macro.hasMacro() }),
+        "-",
+        ...(settings.macros.length
+          ? [
+              ...settings.macros.map((m): MenuItem => ({ label: m.name, disabled: macro.isRecording() || !editors.active, action: () => void macro.play(m.steps) })),
+              "-" as const,
+              item("macro.loadSaved", "Load Saved Macro as Current..."),
+              item("macro.deleteSaved", "Delete Saved Macro..."),
+            ]
+          : [{ label: "(no saved macros)", disabled: true }]),
+      ],
+    },
+    {
       label: "Extensions",
       items: () => [item("ext.install", "Install from VSIX..."), item("view.extensions", "Show Installed Extensions"), "-", item("window.reload", "Reload Window")],
     },
@@ -1281,29 +1399,49 @@ const TERMINAL_PASSTHROUGH = new Set([
   ...Array.from({ length: 9 }, (_, i) => `go.tab${i + 1}`),
 ]);
 
-function installKeybindings() {
-  const byKey = new Map<string, string>();
+/** Commands Monaco runs itself with these keys when an editor has focus. */
+const isEditorNative = (id: string) => id.startsWith("edit.") || ["go.line", "go.definition", "go.peekDefinition", "go.references", "go.nextProblem"].includes(id);
+/** Normalized key -> command run by the window's keydown handler. */
+const byKey = new Map<string, string>();
+/** Chords ("ctrl+k ctrl+t") -> command; and their first keys. */
+const byChord = new Map<string, string>();
+/** Default keys of editor-native commands the user moved elsewhere: Monaco mustn't get them. */
+const blockedKeys = new Set<string>();
+
+function rebuildKeybindings() {
+  byKey.clear();
+  byChord.clear();
+  blockedKeys.clear();
+  const userChanged = (id: string) => id in settings.keybindings;
+  // Extra keys of a few commands, unless the user changed that command's key.
+  const aliases: [string, string][] = [
+    ["ctrl+shift+f", "edit.findInFiles"],
+    ["ctrl+shift+b", "build.build"], // VS Code's build shortcut
+    ["ctrl+shift+=", "view.zoomIn"],
+  ];
+  for (const [k, id] of aliases) if (!userChanged(id)) byKey.set(k, id);
   for (const c of commands.values()) {
-    // Editor-native shortcuts are handled by Monaco itself when it has focus.
-    if (!c.key || c.key.includes(" ") || c.id.startsWith("edit.") || ["go.line", "go.definition", "go.peekDefinition", "go.references", "go.nextProblem"].includes(c.id)) continue;
-    byKey.set(c.key.toLowerCase(), c.id);
+    const norm = c.key ? normalizeBinding(c.key) : "";
+    if (userChanged(c.id) && c.defaultKey && isEditorNative(c.id) && !c.defaultKey.includes(" ")) blockedKeys.add(normalizeBinding(c.defaultKey));
+    if (!norm) continue;
+    if (norm.includes(" ")) byChord.set(norm, c.id);
+    // Editor-native shortcuts are handled by Monaco itself when it has focus, unless the user moved them.
+    else if (!isEditorNative(c.id) || userChanged(c.id)) byKey.set(norm, c.id);
   }
-  byKey.set("ctrl+shift+f", "edit.findInFiles");
-  byKey.set("ctrl+shift+b", "build.build"); // VS Code's build shortcut
-  byKey.set("ctrl+shift+=", "view.zoomIn");
-  byKey.set("alt+arrowleft", "go.back");
-  byKey.set("alt+arrowright", "go.forward");
+  // A key the user gave to another command isn't blocked.
+  for (const k of byKey.keys()) blockedKeys.delete(k);
+}
+
+function installKeybindings() {
+  rebuildKeybindings();
   let chord: string | null = null;
 
   window.addEventListener(
     "keydown",
     (e) => {
       if (document.querySelector(".quickpick-backdrop, .menu")) return;
-      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase();
-      if (["control", "shift", "alt", "meta"].includes(k)) return;
-      // Ctrl+Shift+` arrives as "~" on US layouts.
-      const key = k === "+" ? "=" : k === "~" && e.ctrlKey ? "`" : k;
-      const combo = [e.ctrlKey && "ctrl", e.shiftKey && "shift", e.altKey && "alt", key].filter(Boolean).join("+");
+      const combo = comboFromEvent(e);
+      if (!combo) return;
       // Inside the terminal, keys go to the shell except a few app shortcuts (like VS Code).
       if ((e.target as HTMLElement)?.closest?.("#panel .xterm")) {
         const id = byKey.get(combo);
@@ -1314,16 +1452,17 @@ function installKeybindings() {
         }
         return;
       }
-      if (chord === "ctrl+k") {
+      if (chord) {
+        const id = byChord.get(`${chord} ${combo}`);
         chord = null;
-        if (combo === "ctrl+t") {
+        if (id) {
           e.preventDefault();
           e.stopPropagation();
-          pickTheme();
+          exec(id);
           return;
         }
       }
-      if (combo === "ctrl+k") {
+      if ([...byChord.keys()].some((c) => c.startsWith(combo + " "))) {
         chord = combo; // Monaco also uses Ctrl+K chords, so don't swallow it
         return;
       }
@@ -1338,6 +1477,11 @@ function installKeybindings() {
         e.preventDefault();
         e.stopPropagation();
         exec(id);
+        return;
+      }
+      if (blockedKeys.has(combo)) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
       // Swallow browser shortcuts that make no sense in an editor (reload, print, history...).
@@ -1456,6 +1600,19 @@ async function main() {
   refreshEolMarkers = () => eolRefreshers.forEach((r) => r());
   buildActivityBar();
   installKeybindings();
+  initEditorConfig();
+  initSaveParticipants();
+  initAutoSave();
+  macro.initMacros({
+    exec,
+    onStateChange: (recording) => statusBar.setMacroRecording(recording ? { onClick: () => exec("macro.toggleRecord") } : null),
+  });
+  initSettingsEditor({ applyEditorOptions: applyPreferences, exec });
+  initKeybindingsEditor({
+    list: () =>
+      [...commands.values()].map((c) => ({ id: c.id, label: c.label, key: c.key, defaultKey: c.defaultKey, user: c.id in settings.keybindings })),
+    setKey: setKeybinding,
+  });
 
   outline = new Outline($("outline"), () => setOutlineVisible(false));
   dbg.initDebugEditor();
@@ -1472,6 +1629,7 @@ async function main() {
     registerCommand: (id, label, run) => {
       extCommandIds.add(id);
       command(id, label, undefined, run);
+      if (id in settings.keybindings) rebuildKeybindings();
     },
     unregisterCommand: (id) => {
       extCommandIds.delete(id);
@@ -1489,6 +1647,7 @@ async function main() {
     addSidebarView,
     removeSidebarView,
     revealSidebarView: (id) => showView(id),
+    openSettings: (query) => openSettingsEditor(query),
   });
   onExtHostStatus((s, detail) => {
     if (s === "crashed" || s === "no-node") console.warn(`[exthost] ${s}: ${detail}`);

@@ -36,6 +36,9 @@ jobs:
       - name: Front end (tsc + vite build)
         run: npm run build
 
+      - name: Front-end unit tests
+        run: npm test
+
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets --locked -- -D warnings

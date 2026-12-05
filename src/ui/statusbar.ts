@@ -117,6 +117,14 @@ export class StatusBar {
     this.render();
   }
 
+  private macro: { onClick?: () => void } | null = null;
+
+  /** "REC" while a macro is being recorded; null hides it. */
+  setMacroRecording(state: { onClick?: () => void } | null) {
+    this.macro = state;
+    this.render();
+  }
+
   setBuildStatus(text: string, title: string, cls: string, onClick?: () => void) {
     this.build = { text, title, cls, onClick };
     this.render();
@@ -153,6 +161,7 @@ export class StatusBar {
     this.left.replaceChildren(
       // VS Code-style remote indicator at the far left.
       ...(this.remote.text ? [Object.assign(this.item(this.remote.text, this.remote.title, this.remote.onClick), { className: `status-item clickable remote-indicator ${this.remote.cls}` })] : []),
+      ...(this.macro ? [Object.assign(this.item("● REC", "Recording a macro: click or press the Record shortcut again to stop", this.macro.onClick), { className: "status-item clickable macro-recording" })] : []),
       folder ? this.item(`📁 ${folder.split(/[\\/]/).filter(Boolean).pop()}`, folder) : this.item("No folder", ""),
       ...(this.gitInfo.branch ? [this.item(this.gitInfo.branch, this.gitInfo.title, () => this.gitBranchClick()), this.item(this.gitInfo.sync, this.gitInfo.syncTitle, () => this.gitSyncClick())] : []),
       ...(this.index.text ? [this.item(`⚡ ${this.index.text}`, this.index.title, this.index.onClick)] : []),

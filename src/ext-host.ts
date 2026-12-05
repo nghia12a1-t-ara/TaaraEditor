@@ -8,6 +8,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { languageForPath, monaco } from "./monaco-setup";
 import { api, type ExtensionInfo } from "./api";
 import { connect, isRemote, remotePath, splitRemote } from "./remote";
+import { normalizeBinding } from "./keys";
 import { parseJsonc, setWorkspaceFolders, updateWorkspaceSetting, workspaceFolders, workspaceSettings } from "./workspace";
 import { showFolderPicker } from "./ui/quickpick";
 import { editors, type Doc, type ExtraTab } from "./editor-manager";
@@ -40,6 +41,8 @@ export interface ExtHostDeps {
   revealSidebarView(id: string): void;
   /** workspace.updateWorkspaceFolders changed the folders of the window. */
   workspaceFoldersChanged(): Promise<void>;
+  /** workbench.action.openSettings: show the Settings editor searching for `query`. */
+  openSettings(query: string): void;
 }
 
 type Status = "off" | "starting" | "running" | "stopped" | "crashed" | "no-node";
@@ -565,6 +568,10 @@ async function builtinCommand(id: string, args: any[]): Promise<{ handled: boole
     case "workbench.action.closeActiveEditor":
       return { handled: true, result: await editors.close() };
     case "workbench.action.openSettings":
+    case "workbench.action.openSettings2":
+    case "workbench.action.openGlobalSettings":
+      deps.openSettings(typeof a0 === "string" ? a0.replace(/^@ext:/, "") : typeof (a0 as any)?.query === "string" ? (a0 as any).query : "");
+      return { handled: true };
     case "workbench.action.openSettingsJson":
       notify({ severity: "info", message: `Extension settings are stored in Taara's settings.json under "extConfig"${a0 ? ` (${a0})` : ""}.` });
       return { handled: true };
@@ -610,9 +617,10 @@ function registerKeybindings(exts: ExtensionInfo[]) {
   keybindings = [];
   for (const e of exts) {
     for (const k of e.manifest?.contributes?.keybindings ?? []) {
-      const key = (k?.win ?? k?.key ?? "").toLowerCase().replace(/\s+/g, "");
+      // Same form as the window's keydown handler ("ctrl+shift+escape"); chords aren't supported.
+      const key = normalizeBinding(String(k?.win ?? k?.key ?? "").replace(/\b(cmd|meta)\b/gi, "ctrl"));
       if (!key || !k.command || key.includes(" ")) continue;
-      keybindings.push({ key: key.replace(/\bcmd\b/g, "ctrl").replace(/\bmeta\b/g, "ctrl"), command: k.command, when: k.when, args: k.args });
+      keybindings.push({ key, command: k.command, when: k.when, args: k.args });
     }
   }
 }
@@ -715,6 +723,39 @@ export function evalWhen(expr: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+/** Settings contributed by installed extensions (contributes.configuration), for the Settings editor. */
+export function extensionConfigSchema(): { extension: string; key: string; schema: any }[] {
+  const out: { extension: string; key: string; schema: any }[] = [];
+  for (const e of codeExtensions()) {
+    const c = e.manifest?.contributes?.configuration;
+    for (const section of Array.isArray(c) ? c : c ? [c] : []) {
+      for (const [key, schema] of Object.entries<any>(section?.properties ?? {})) {
+        // Deprecated settings and ones only meant for the workspace / machine are left out, like VS Code.
+        if (!schema || schema.deprecationMessage || schema.markdownDeprecationMessage || schema.included === false) continue;
+        out.push({ extension: e.displayName, key, schema });
+      }
+    }
+  }
+  return out;
+}
+
+export function extensionConfigValue(key: string): unknown {
+  return key in settings.extConfig ? settings.extConfig[key] : configDefault(key);
+}
+
+/** Change an extension setting (user scope), as config.update with ConfigurationTarget.Global does. */
+export function setExtensionConfig(key: string, value: unknown) {
+  if (value === null || value === undefined || JSON.stringify(value) === JSON.stringify(configDefault(key))) delete settings.extConfig[key];
+  else settings.extConfig[key] = value;
+  saveSettings();
+  // null: the host falls back to the extension's default.
+  hostNotify("config.changed", { values: { [key]: key in settings.extConfig ? settings.extConfig[key] : null } });
+}
+
+export function extensionConfigDefault(key: string): unknown {
+  return configDefault(key);
 }
 
 function configDefault(key: string): unknown {

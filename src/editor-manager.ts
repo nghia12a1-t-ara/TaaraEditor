@@ -5,6 +5,8 @@ import { message, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { monaco, languageForPath } from "./monaco-setup";
 import { api, basename, dirname, errorMessage, samePath } from "./api";
 import { addRecentFile, saveSettings, settings } from "./settings";
+import { editorPrefOptions, newFileEol } from "./preferences";
+import type { EditorConfigProps } from "./editorconfig-core";
 import { extractSymbols, type Sym } from "./symbols";
 import { isRemote, remotePath } from "./remote";
 import { fileIcon, onIconThemeChange } from "./file-icons";
@@ -41,6 +43,15 @@ export interface Doc {
   encodingForced?: boolean;
   /** Pinned tab: kept at the start of its group, not closed by Close Others / All / to the Right. */
   pinned?: boolean;
+  /** Properties from .editorconfig files (editorconfig.ts), if any apply. */
+  editorConfig?: EditorConfigProps;
+  /** Why the last automatic save failed (auto saves don't show dialogs). */
+  autoSaveError?: string;
+}
+
+/** How a save was started: automatic saves skip formatting and never ask questions. */
+export interface SaveOptions {
+  auto?: boolean;
 }
 
 /** What hot exit stores for an unsaved document. */
@@ -174,22 +185,12 @@ class EditorManager {
     return {
       model: null,
       automaticLayout: true,
-      fontFamily: settings.fontFamily,
-      fontSize: settings.fontSize,
-      wordWrap: settings.wordWrap ? "on" : "off",
-      renderWhitespace: settings.renderWhitespace ? "all" : "selection",
       renderControlCharacters: true,
-      minimap: { enabled: settings.minimap },
-      mouseWheelZoom: true,
-      smoothScrolling: true,
       cursorSmoothCaretAnimation: "on",
-      bracketPairColorization: { enabled: true },
       guides: { bracketPairs: "active", indentation: true },
       fixedOverflowWidgets: true,
-      stickyScroll: { enabled: true },
       unicodeHighlight: { ambiguousCharacters: false },
-      tabSize: settings.tabSize,
-      insertSpaces: settings.insertSpaces,
+      ...editorPrefOptions(),
       ...this.extraOptions,
     };
   }
@@ -320,6 +321,7 @@ class EditorManager {
     const uri = monaco.Uri.from({ scheme: "untitled", path: title });
     monaco.editor.getModel(uri)?.dispose();
     const model = monaco.editor.createModel("", language, uri);
+    model.setEOL(newFileEol() === "\r\n" ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
     const doc: Doc = { uri, path: null, title, model, viewState: null, encoding: "utf-8", savedVersion: model.getAlternativeVersionId(), group: this.activeGroup === 2 && !this.activeRight ? 2 : 1 };
     this.docs.push(doc);
     this.emit("docs");
@@ -448,7 +450,7 @@ class EditorManager {
   }
 
   /** The editor currently showing `doc`, if any. */
-  private editorShowing(doc: Doc) {
+  editorShowing(doc: Doc) {
     if (doc.group === 2) return this.rightDoc === doc && this.rightShowsDoc ? this.rightEditor : null;
     return this.mainDoc === doc && !this.activeExtra ? this.mainEditor : null;
   }
@@ -611,12 +613,27 @@ class EditorManager {
   /** Asked before saving over a file that changed on disk since Taara read it (file-conflicts.ts). */
   saveConflictHandler: ((doc: Doc) => Promise<SaveConflictAnswer>) | null = null;
 
-  async save(doc: Doc | null = this.active): Promise<boolean> {
+  private willSaveHooks: ((doc: Doc, opts: SaveOptions) => Promise<void> | void)[] = [];
+
+  /** Run before a document is written (save-participants.ts: format, trim whitespace...). */
+  onWillSave(hook: (doc: Doc, opts: SaveOptions) => Promise<void> | void) {
+    this.willSaveHooks.push(hook);
+  }
+
+  async save(doc: Doc | null = this.active, opts: SaveOptions = {}): Promise<boolean> {
     if (!doc) return false;
-    if (!doc.path) return this.saveAs(doc);
+    if (!doc.path) return opts.auto ? false : this.saveAs(doc);
     if (doc.diskStamp && !doc.deleted && !isRemote(doc.path) && this.saveConflictHandler) {
       const [st] = await invoke<([number, number] | null)[]>("stat_files", { paths: [doc.path] }).catch(() => [null]);
-      if (st && `${st[0]}:${st[1]}` !== doc.diskStamp && (await this.saveConflictHandler(doc)) === "cancel") return false;
+      // An automatic save never overwrites a newer file (the user is told by the disk watch).
+      if (st && `${st[0]}:${st[1]}` !== doc.diskStamp && (opts.auto || (await this.saveConflictHandler(doc)) === "cancel")) return false;
+    }
+    for (const hook of this.willSaveHooks) {
+      try {
+        await hook(doc, opts);
+      } catch (e) {
+        console.warn("Save participant failed", e);
+      }
     }
     try {
       this.saving.add(doc);
@@ -625,6 +642,7 @@ class EditorManager {
       } finally {
         this.saving.delete(doc);
       }
+      doc.autoSaveError = undefined;
       doc.savedVersion = doc.model.getAlternativeVersionId();
       doc.deleted = false;
       doc.conflictStamp = undefined;
@@ -635,7 +653,8 @@ class EditorManager {
       this.emit("content");
       return true;
     } catch (e) {
-      await message(`Failed to save ${doc.path}\n\n${errorMessage(e)}`, { title: "Taara Editor", kind: "error" });
+      if (opts.auto) doc.autoSaveError = errorMessage(e);
+      else await message(`Failed to save ${doc.path}\n\n${errorMessage(e)}`, { title: "Taara Editor", kind: "error" });
       return false;
     }
   }

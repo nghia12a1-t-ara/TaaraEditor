@@ -29,6 +29,7 @@ Run from this folder (PowerShell or Git Bash):
 
 ```bash
 npx tsc --noEmit                                   # front-end type check (fast, run after every TS change)
+npm test                                           # unit tests of pure TS modules (tests/run.ts, Node 22 strip-types)
 cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test --lib
 npm run tauri dev                                  # dev run with hot reload
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Test   # isolated UI-test build

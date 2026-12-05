@@ -23,6 +23,7 @@ Help → Welcome Tour.
 | Editing | Monaco: multi-cursor, find/replace with regex, folding, bracket colorization, minimap, sticky scroll, word-based completion |
 | Line / case / blank operations | Edit menu, like Notepad++: duplicate / delete / move / join lines; sort ascending, descending, ignoring case or as numbers; reverse; remove duplicate, consecutive duplicate, empty or blank lines; UPPERCASE (Ctrl+Shift+U), lowercase (Ctrl+U), Title Case, iNVERT cASE, camelCase, PascalCase, snake_case, kebab-case; trim leading / trailing whitespace, EOL to space, TAB to space, space to TAB. They apply to the selected lines, or to the whole file |
 | Bookmarks | Ctrl+F2 toggles, F2 / Shift+F2 jump to the next / previous one, Go to Bookmark lists them in all open files. Bookmark Lines Containing… (text or `/regex/`), Inverse, Copy / Cut / Remove Bookmarked Lines, Remove Unmarked Lines. Saved per file |
+| Macros | Like Notepad++ (Macro menu): **Start / Stop Recording** (Ctrl+Shift+R, **● REC** in the status bar) records typing, cursor moves, deletes, paste, editor commands and Taara commands (not mouse clicks); **Playback** (Ctrl+Alt+R); **Run a Macro Multiple Times…** (a count, or until the end of the file); **Save Current Recorded Macro…**, saved macros listed in the Macro menu, Load / Delete Saved Macro. Playback is one undo step |
 | Compare | Compare any two files side by side: Select for Compare / Compare with Selected in the Explorer and tab menus, or File → Compare With… (open, recent or any file). An open file's right side is editable |
 | Files | Open file/folder, tabs (drag to reorder, middle-click to close), dirty markers, Save/Save As/Save All, CRLF/LF. **Encodings**: UTF-8 (with or without BOM), UTF-16 LE/BE detected; **Reopen with Encoding** / **Save with Encoding** (status bar or File → Encoding…) for Windows 1250–1258, ISO 8859-2/15, KOI8-R, CP 866, Shift JIS, EUC-JP, GBK, GB 18030, Big5, EUC-KR; saving refuses characters the encoding can't hold instead of corrupting them. Tab menu: Pin, Close Others / to the Right / Saved / All, Copy (Relative) Path, Reveal in Explorer view / File Explorer. **Open Recent** (folders and files), **Reopen Closed Editor** (Ctrl+Shift+T). One window: opening a file from Windows ("Open with", double-click) adds a tab to the running editor |
 | Explorer | Lazy file tree, new file/folder, rename, copy path, reveal active file. **Multi-root workspaces**: open a VS Code `.code-workspace` file (File → Open Workspace from File…, also from extensions), Add / Remove Folder to Workspace, workspace settings |
@@ -40,6 +41,10 @@ Help → Welcome Tour.
 | Extensions | Search and install from the [Open VSX](https://open-vsx.org) marketplace (Ctrl+Shift+X), or install a local `.vsix` (button, drag & drop, double-click). Uses the extension's themes, grammars, languages and snippets |
 | Toolbar | Notepad++-style toggles in the menu bar row: Word Wrap, Show All Characters (spaces, tabs and `CRLF`/`LF` markers), Function List |
 | Updates | Checks GitHub Releases a few seconds after startup (can be turned off in the welcome tour) and shows **⇧ Update x.y.z** in the status bar; Help → Check for Updates… on demand. Install and Restart / Skip This Version / Later. Updates are signed and verified before installing |
+| Settings | **File → Preferences → Settings** (Ctrl+,): searchable list by category (Text Editor, Files, Workbench, Terminal, C/C++, Extensions), "Modified only" filter, reset to default per setting; changes apply at once. Also lists the settings of installed extensions (their `contributes.configuration`), and extensions that open their settings page land on it. Editor settings include rulers, line numbers (relative), cursor style and blinking, font ligatures, current line highlight, sticky scroll, bracket pair colorization, auto closing brackets, multi-cursor modifier, smooth scrolling, Ctrl+wheel zoom, format on paste |
+| On save / Auto Save | **Trim trailing whitespace** (not in Markdown), **insert final newline**, **trim final newlines**, **format on save** (needs a formatter such as clangd; skipped on automatic saves), end of line for new files. **Auto Save**: off, after a delay, when the editor loses focus, or when the window loses focus; automatic saves never overwrite a file changed on disk and report errors once instead of showing dialogs |
+| EditorConfig | `.editorconfig` files (up to `root = true`, local and SSH folders) set `indent_style`, `indent_size`, `tab_width`, `end_of_line`, `trim_trailing_whitespace` and `insert_final_newline` for the files they cover; they win over the settings. Saving a `.editorconfig` applies it to open files. Can be turned off (Settings → Files → EditorConfig) |
+| Keyboard shortcuts | **File → Preferences → Keyboard Shortcuts** (Ctrl+K Ctrl+S): every command with its key, search by name, id or key (`"ctrl+s"` in quotes for an exact key), double-click (or Enter) to record a new key, remove or reset; conflicts are flagged. Editor keys (Ctrl+Shift+K, Alt+Up…) can be moved too |
 | Hot exit | Like Notepad++: unsaved changes and untitled tabs are backed up a second after each edit, quitting doesn't ask to save, and the next start (also after a crash or power loss) reopens them with their changes. Turn it off in File → Preferences → Hot Exit (then quitting asks about each unsaved file) |
 | Files changed outside | Open files reload when another program changes them. If the tab has unsaved changes, a notification offers **Compare** (disk ↔ your version) / Reload / Keep; saving over a newer file asks first. A file deleted on disk keeps its content, its tab is struck through and marked unsaved |
 | Navigation | **Go Back / Go Forward** (Alt+Left / Alt+Right, mouse back / forward buttons) through the places you jumped to, across files |
@@ -57,6 +62,7 @@ The Tauri CLI comes with `npm install`.
 ```bash
 npm install
 npm run tauri dev                                              # run with hot reload
+npm test                                                       # unit tests of the pure TS modules (tests/run.ts)
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1  # signed release exe + installer
 ```
 
@@ -127,7 +133,8 @@ so only published (non-draft, non-prerelease) releases are offered.
 | Split Editor (move tab to the other group) | Ctrl+\ |
 | Explorer / Search / Extensions | Ctrl+Shift+E / F / X |
 | Word Wrap / Zoom | Alt+Z / Ctrl+= Ctrl+- Ctrl+0 |
-| Color Theme | Ctrl+K Ctrl+T |
+| Color Theme / Settings / Keyboard Shortcuts | Ctrl+K Ctrl+T / Ctrl+, / Ctrl+K Ctrl+S |
+| Record Macro / Playback | Ctrl+Shift+R / Ctrl+Alt+R |
 | Toggle Terminal / New Terminal | Ctrl+` / Ctrl+Shift+` |
 | Start or Continue / Stop / Restart debugging | F5 / Shift+F5 / Ctrl+Shift+F5 |
 | Step Over / Into / Out / Pause | F10 / F11 / Shift+F11 / F6 |
@@ -172,8 +179,15 @@ TaaraEditor/
 │   ├── bookmarks.ts            # Bookmarks (Ctrl+F2 / F2)
 │   ├── compare.ts              # Compare two files
 │   ├── encodings.ts            # Encodings for Reopen / Save with Encoding
+│   ├── preferences.ts          # Editor settings -> Monaco options
+│   ├── save-participants.ts    # Format / trim whitespace / final newline / EOL before saving
+│   ├── autosave.ts             # Auto Save
+│   ├── editorconfig.ts         # .editorconfig lookup and application (parser: editorconfig-core.ts)
+│   ├── keys.ts                 # Key combination parsing and display
+│   ├── macro.ts                # Macro recording and playback
 │   ├── updater.ts              # Update check / download / install (GitHub Releases)
-│   └── ui/                     # Explorer, search, extensions, outline, status bar, menus, quick pick, welcome tour
+│   └── ui/                     # Explorer, search, extensions, outline, status bar, menus, quick pick, welcome tour, Settings and Keyboard Shortcuts editors
+├── tests/run.ts                # Unit tests (npm test, Node's built-in TypeScript support)
 ├── scripts/
 │   ├── version.mjs             # Set / check the version in all three manifests
 │   └── build-release.ps1       # Local signed release build

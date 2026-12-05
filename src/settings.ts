@@ -16,6 +16,42 @@ export interface SearchSettings {
   useIgnoreFiles: boolean;
 }
 
+/** Editor preferences (Settings UI → Text Editor), applied by preferences.ts. */
+export interface EditorPrefs {
+  rulers: number[];
+  lineNumbers: "on" | "off" | "relative";
+  renderLineHighlight: "line" | "gutter" | "all" | "none";
+  cursorStyle: "line" | "block" | "underline" | "line-thin" | "block-outline" | "underline-thin";
+  cursorBlinking: "blink" | "smooth" | "phase" | "expand" | "solid";
+  fontLigatures: boolean;
+  stickyScroll: boolean;
+  bracketPairColorization: boolean;
+  scrollBeyondLastLine: boolean;
+  smoothScrolling: boolean;
+  mouseWheelZoom: boolean;
+  multiCursorModifier: "alt" | "ctrlCmd";
+  autoClosingBrackets: "always" | "languageDefined" | "beforeWhitespace" | "never";
+  formatOnSave: boolean;
+  formatOnPaste: boolean;
+  /** Apply .editorconfig files (indentation, line endings, whitespace on save). */
+  editorConfig: boolean;
+}
+
+/** File handling preferences (Settings UI → Files). */
+export interface FilePrefs {
+  autoSave: "off" | "afterDelay" | "onFocusChange" | "onWindowChange";
+  /** ms, for autoSave "afterDelay". */
+  autoSaveDelay: number;
+  trimTrailingWhitespace: boolean;
+  insertFinalNewline: boolean;
+  trimFinalNewlines: boolean;
+  /** Line ending of new files: "auto" = CRLF on Windows. */
+  eol: "auto" | "\n" | "\r\n";
+}
+
+/** A recorded macro step (macro.ts). */
+export type MacroStep = { k: "type"; text: string } | { k: "paste"; text: string } | { k: "cmd"; id: string; args?: unknown } | { k: "taara"; id: string };
+
 export interface Settings {
   theme: string;
   iconTheme: string;
@@ -46,6 +82,13 @@ export interface Settings {
   breakpoints: Record<string, { path: string; lines: number[] }>;
   /** Debug watch expressions. */
   watch: string[];
+  editor: EditorPrefs;
+  files: FilePrefs;
+  /** User keybindings: command id -> key ("Ctrl+Shift+K"); "" removes the default key. */
+  keybindings: Record<string, string>;
+  /** Saved macros (macro.ts); the last recorded one is `lastMacro`. */
+  macros: { name: string; steps: MacroStep[] }[];
+  lastMacro: MacroStep[];
   /** Bookmarked lines by lower-cased file path (bookmarks.ts). */
   bookmarks: Record<string, { path: string; lines: number[] }>;
   /** Automatic updates from GitHub Releases. */
@@ -111,6 +154,28 @@ const defaults: Settings = {
   terminal: { defaultShell: "" },
   breakpoints: {},
   watch: [],
+  editor: {
+    rulers: [],
+    lineNumbers: "on",
+    renderLineHighlight: "line",
+    cursorStyle: "line",
+    cursorBlinking: "smooth",
+    fontLigatures: false,
+    stickyScroll: true,
+    bracketPairColorization: true,
+    scrollBeyondLastLine: true,
+    smoothScrolling: true,
+    mouseWheelZoom: true,
+    multiCursorModifier: "alt",
+    autoClosingBrackets: "languageDefined",
+    formatOnSave: false,
+    formatOnPaste: false,
+    editorConfig: true,
+  },
+  files: { autoSave: "off", autoSaveDelay: 1000, trimTrailingWhitespace: false, insertFinalNewline: false, trimFinalNewlines: false, eol: "auto" },
+  keybindings: {},
+  macros: [],
+  lastMacro: [],
   bookmarks: {},
   update: { checkOnStartup: true, skipVersion: "" },
   remote: { recent: [] },
@@ -122,6 +187,11 @@ const defaults: Settings = {
 };
 
 export const settings: Settings = structuredClone(defaults);
+
+/** The default value of a setting, by dotted path ("editor.rulers"). */
+export function defaultSetting(path: string): unknown {
+  return path.split(".").reduce<any>((o, k) => (o == null ? undefined : o[k]), defaults);
+}
 
 export async function loadSettings(): Promise<void> {
   try {
@@ -137,6 +207,9 @@ export async function loadSettings(): Promise<void> {
       settings.extConfig = { ...(stored.extConfig ?? {}) };
       settings.extensionHost = { ...defaults.extensionHost, ...(stored.extensionHost ?? {}) };
       settings.copilot = { ...defaults.copilot, ...(stored.copilot ?? {}) };
+      settings.editor = { ...defaults.editor, ...(stored.editor ?? {}) };
+      settings.files = { ...defaults.files, ...(stored.files ?? {}) };
+      settings.keybindings = { ...(stored.keybindings ?? {}) };
     }
   } catch (e) {
     console.warn("Could not load settings", e);
