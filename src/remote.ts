@@ -141,9 +141,9 @@ export function listHosts() {
 // ------------------------------------------------------------------ file system
 
 export const remoteFs = {
-  async readTextFile(p: string): Promise<TextFile> {
+  async readTextFile(p: string, encoding?: string): Promise<TextFile> {
     const { conn, path } = await connFor(p);
-    return invoke<TextFile>("ssh_read_file", { id: conn.id, path });
+    return invoke<TextFile>("ssh_read_file", { id: conn.id, path, encoding });
   },
   async writeTextFile(p: string, content: string, encoding: string) {
     const { conn, path } = await connFor(p);

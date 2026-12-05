@@ -2,7 +2,7 @@
 //! known_hosts), browse and edit files over SFTP, run remote shells and
 //! commands. Pure Rust (russh), so ed25519 / ECDSA / RSA keys all work.
 
-use crate::fs_cmds::{decode, encode, TextFile};
+use crate::fs_cmds::{decode, decode_as, encode, TextFile};
 use russh::client::{self, Handle};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use russh::{ChannelMsg, Disconnect};
@@ -384,20 +384,23 @@ pub async fn ssh_read_dir(state: tauri::State<'_, Arc<RemoteState>>, id: u32, pa
 }
 
 #[tauri::command]
-pub async fn ssh_read_file(state: tauri::State<'_, Arc<RemoteState>>, id: u32, path: String) -> Result<TextFile, String> {
+pub async fn ssh_read_file(state: tauri::State<'_, Arc<RemoteState>>, id: u32, path: String, encoding: Option<String>) -> Result<TextFile, String> {
     let c = conn(&state, id).await?;
     let meta = c.sftp.metadata(path.clone()).await.map_err(|e| e.to_string())?;
     if meta.size.unwrap_or(0) > 64 * 1024 * 1024 {
         return Err("File is too large".into());
     }
     let bytes = c.sftp.read(path).await.map_err(|e| e.to_string())?;
-    decode(&bytes)
+    match encoding {
+        Some(enc) => decode_as(&bytes, &enc),
+        None => decode(&bytes),
+    }
 }
 
 #[tauri::command]
 pub async fn ssh_write_file(state: tauri::State<'_, Arc<RemoteState>>, id: u32, path: String, content: String, encoding: Option<String>) -> Result<(), String> {
     let c = conn(&state, id).await?;
-    let bytes = encode(&content, encoding.as_deref().unwrap_or("utf-8"));
+    let bytes = encode(&content, encoding.as_deref().unwrap_or("utf-8"))?;
     c.sftp.write(path, &bytes).await.map_err(|e| e.to_string())
 }
 

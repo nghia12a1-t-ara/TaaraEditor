@@ -440,6 +440,12 @@ button {
   visibility: hidden;
 }
 
+/* Pinned tab: the pin replaces the close button and stays visible. */
+.tab.pinned .tab-pin {
+  visibility: visible;
+  opacity: 0.8;
+}
+
 .tab:hover .tab-close,
 .tab.active .tab-close,
 /* The file was deleted on disk while open (content kept, like VS Code). */
@@ -1593,6 +1599,17 @@ kbd {
 
 .monaco-editor .debug-bp.unverified::before {
   background: #848484;
+}
+
+/* Bookmark (Ctrl+F2): a blue ribbon in its own glyph lane, next to breakpoints. */
+.monaco-editor .bookmark-glyph::before {
+  content: "";
+  display: block;
+  width: 8px;
+  height: 12px;
+  margin: 3px 0 0 6px;
+  background: #3794ff;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
 }
 
 /* Current execution line */

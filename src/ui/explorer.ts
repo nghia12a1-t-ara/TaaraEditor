@@ -9,6 +9,9 @@ import { h, icon } from "./dom";
 import { showMenu } from "./menu";
 import { showInputBox } from "./quickpick";
 import { folderOf, workspaceFolders, workspaceName } from "../workspace";
+import { compareWithSelected, selectForCompare, selectedForCompare } from "../compare";
+import { isRemote } from "../remote";
+import { invoke } from "@tauri-apps/api/core";
 
 export interface ExplorerHost {
   openFolder: () => void;
@@ -229,6 +232,20 @@ export class Explorer {
         "-",
         { label: "Copy Path", action: () => navigator.clipboard.writeText(entry.path) },
         { label: "Copy Relative Path", action: () => navigator.clipboard.writeText(root && !isRoot ? entry.path.slice(root.replace(/[\\/]+$/, "").length + 1) : entry.path) },
+        ...(isRemote(entry.path)
+          ? []
+          : [{ label: "Reveal in File Explorer", action: () => void invoke("reveal_in_file_explorer", { path: entry.path }).catch((err) => message(errorMessage(err), { title: "Taara Editor", kind: "error" })) }]),
+        ...(entry.is_dir
+          ? []
+          : [
+              "-" as const,
+              { label: "Select for Compare", action: () => selectForCompare(entry.path) },
+              {
+                label: selectedForCompare() ? `Compare with '${basename(selectedForCompare()!)}'` : "Compare with Selected",
+                disabled: !selectedForCompare() || samePath(selectedForCompare()!, entry.path),
+                action: () => void compareWithSelected(entry.path),
+              },
+            ]),
         "-",
         { label: "Add Folder to Workspace...", action: () => this.host.addFolder() },
         ...(isRoot && this.multiRoot && workspaceFolders().length > 1 ? [{ label: "Remove Folder from Workspace", action: () => this.host.removeFolder(entry.path) }] : []),

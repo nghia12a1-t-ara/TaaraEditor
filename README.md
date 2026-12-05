@@ -21,7 +21,10 @@ Help → Welcome Tour.
 | Area | What you get |
 |------|--------------|
 | Editing | Monaco: multi-cursor, find/replace with regex, folding, bracket colorization, minimap, sticky scroll, word-based completion |
-| Files | Open file/folder, tabs (drag to reorder, middle-click to close), dirty markers, Save/Save As/Save All, encodings (UTF-8, UTF-8 BOM, UTF-16 LE/BE, Windows-1252), CRLF/LF. **Open Recent** (folders and files), **Reopen Closed Editor** (Ctrl+Shift+T). One window: opening a file from Windows ("Open with", double-click) adds a tab to the running editor |
+| Line / case / blank operations | Edit menu, like Notepad++: duplicate / delete / move / join lines; sort ascending, descending, ignoring case or as numbers; reverse; remove duplicate, consecutive duplicate, empty or blank lines; UPPERCASE (Ctrl+Shift+U), lowercase (Ctrl+U), Title Case, iNVERT cASE, camelCase, PascalCase, snake_case, kebab-case; trim leading / trailing whitespace, EOL to space, TAB to space, space to TAB. They apply to the selected lines, or to the whole file |
+| Bookmarks | Ctrl+F2 toggles, F2 / Shift+F2 jump to the next / previous one, Go to Bookmark lists them in all open files. Bookmark Lines Containing… (text or `/regex/`), Inverse, Copy / Cut / Remove Bookmarked Lines, Remove Unmarked Lines. Saved per file |
+| Compare | Compare any two files side by side: Select for Compare / Compare with Selected in the Explorer and tab menus, or File → Compare With… (open, recent or any file). An open file's right side is editable |
+| Files | Open file/folder, tabs (drag to reorder, middle-click to close), dirty markers, Save/Save As/Save All, CRLF/LF. **Encodings**: UTF-8 (with or without BOM), UTF-16 LE/BE detected; **Reopen with Encoding** / **Save with Encoding** (status bar or File → Encoding…) for Windows 1250–1258, ISO 8859-2/15, KOI8-R, CP 866, Shift JIS, EUC-JP, GBK, GB 18030, Big5, EUC-KR; saving refuses characters the encoding can't hold instead of corrupting them. Tab menu: Pin, Close Others / to the Right / Saved / All, Copy (Relative) Path, Reveal in Explorer view / File Explorer. **Open Recent** (folders and files), **Reopen Closed Editor** (Ctrl+Shift+T). One window: opening a file from Windows ("Open with", double-click) adds a tab to the running editor |
 | Explorer | Lazy file tree, new file/folder, rename, copy path, reveal active file. **Multi-root workspaces**: open a VS Code `.code-workspace` file (File → Open Workspace from File…, also from extensions), Add / Remove Folder to Workspace, workspace settings |
 | Search | VS Code-style Search view: regex / case / whole word, **Replace** (preserve case, `$1` groups, live preview, per match / per file / all), files to include / exclude globs, open-editors-only, `.gitignore` toggle, searches unsaved editor content, parallel and cancellable. Quick Open (Ctrl+P) |
 | Code navigation | Workspace symbol index in Rust (incremental, parallel): Go to Definition / Peek (F12, Ctrl+Click) for functions, prototypes, macros, enum members, typedefs, globals and struct fields; definition → declaration jump; `#include` navigation; Find All References (Shift+F12); Go to Symbol in Workspace (Ctrl+T) and in File (Ctrl+R); Function List; clickable breadcrumb (a folder lists its folders and files, expandable in place; the file or symbol lists the file's symbols; type to filter) |
@@ -116,6 +119,9 @@ so only published (non-draft, non-prerelease) releases are offered.
 | Quick Open / Command Palette | Ctrl+P / Ctrl+Shift+P |
 | Go to Line / Symbol in File / Symbol in Workspace | Ctrl+G / Ctrl+R / Ctrl+T |
 | Go Back / Go Forward | Alt+Left / Alt+Right |
+| Toggle Bookmark / Next / Previous | Ctrl+F2 / F2 / Shift+F2 |
+| UPPERCASE / lowercase | Ctrl+Shift+U / Ctrl+U |
+| Duplicate / Delete / Move Line | Shift+Alt+Down / Ctrl+Shift+K / Alt+Up, Alt+Down |
 | Go to Definition / Peek / References | F12 or Ctrl+Click / Alt+F12 / Shift+F12 |
 | Toggle Sidebar / Function List | Ctrl+B / Ctrl+Alt+O |
 | Split Editor (move tab to the other group) | Ctrl+\ |
@@ -162,6 +168,10 @@ TaaraEditor/
 │   ├── hot-exit.ts             # Backups of unsaved content, restored on the next start
 │   ├── file-conflicts.ts       # Files changed on disk while they have unsaved edits
 │   ├── nav-history.ts          # Go Back / Go Forward
+│   ├── line-ops.ts             # Line, case and blank operations
+│   ├── bookmarks.ts            # Bookmarks (Ctrl+F2 / F2)
+│   ├── compare.ts              # Compare two files
+│   ├── encodings.ts            # Encodings for Reopen / Save with Encoding
 │   ├── updater.ts              # Update check / download / install (GitHub Releases)
 │   └── ui/                     # Explorer, search, extensions, outline, status bar, menus, quick pick, welcome tour
 ├── scripts/

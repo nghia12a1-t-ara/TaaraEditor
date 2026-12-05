@@ -89,6 +89,7 @@ pub fn run() {
             fs_cmds::rename_path,
             fs_cmds::list_files,
             fs_cmds::stat_files,
+            fs_cmds::reveal_in_file_explorer,
             search::search_in_files,
             search::replace_in_files,
             index::index_folder,

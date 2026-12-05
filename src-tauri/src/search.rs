@@ -335,7 +335,7 @@ pub async fn replace_in_files(request: ReplaceRequest) -> Result<ReplaceResult, 
         let mut result = ReplaceResult::default();
         for target in &request.targets {
             let res = (|| -> Result<usize, String> {
-                let file = crate::fs_cmds::read_text_file(target.path.clone())?;
+                let file = crate::fs_cmds::read_text_file(target.path.clone(), None)?;
                 let (text, n) = replace_text(&re, &file.content, &request, target.matches.as_deref());
                 if n > 0 {
                     crate::fs_cmds::write_text_file(target.path.clone(), text, Some(file.encoding))?;

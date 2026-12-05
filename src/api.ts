@@ -103,7 +103,8 @@ export interface MarketSearch {
 export const api = {
   startupPaths: () => invoke<string[]>("get_startup_paths"),
   // File operations: ssh://host/path goes to the SSH connection (remote.ts).
-  readTextFile: (path: string) => (isRemote(path) ? remoteFs.readTextFile(path) : invoke<TextFile>("read_text_file", { path })),
+  /** Read a text file; `encoding` forces one (Reopen with Encoding) instead of detecting it. */
+  readTextFile: (path: string, encoding?: string) => (isRemote(path) ? remoteFs.readTextFile(path, encoding) : invoke<TextFile>("read_text_file", { path, encoding })),
   writeTextFile: (path: string, content: string, encoding: string) =>
     isRemote(path) ? remoteFs.writeTextFile(path, content, encoding) : invoke<void>("write_text_file", { path, content, encoding }),
   readDir: (path: string) => (isRemote(path) ? remoteFs.readDir(path) : invoke<DirEntry[]>("read_dir", { path })),

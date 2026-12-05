@@ -10,14 +10,7 @@ import { closeBreadcrumbPicker, showBreadcrumbPicker, type PickerItem } from "./
 import { h } from "./dom";
 import { onProblemsChanged, problemCounts } from "../problems";
 import { showQuickPick } from "./quickpick";
-
-const ENCODINGS: [string, string][] = [
-  ["utf-8", "UTF-8"],
-  ["utf-8-bom", "UTF-8 with BOM"],
-  ["utf-16le", "UTF-16 LE"],
-  ["utf-16be", "UTF-16 BE"],
-  ["windows-1252", "Western (Windows 1252)"],
-];
+import { ENCODINGS, encodingLabel } from "../encodings";
 
 /** A status bar item created by an extension (vscode.window.createStatusBarItem). */
 export interface ExtStatusItem {
@@ -188,7 +181,7 @@ export class StatusBar {
         ed.trigger("statusbar", "editor.action.gotoLine", null);
       }),
       this.item(opts.insertSpaces ? `Spaces: ${opts.tabSize}` : `Tab Size: ${opts.tabSize}`, "Select Indentation", () => this.pickIndent()),
-      this.item(ENCODINGS.find((e) => e[0] === doc.encoding)?.[1] ?? doc.encoding, "Select Encoding (used when saving)", () => this.pickEncoding()),
+      this.item(encodingLabel(doc.encoding), "Select Encoding", () => this.pickEncoding()),
       this.item(eol, "Select End of Line Sequence", () => {
         doc.model.pushEOL(eol === "CRLF" ? monaco.editor.EndOfLineSequence.LF : monaco.editor.EndOfLineSequence.CRLF);
         this.render();
@@ -290,19 +283,29 @@ export class StatusBar {
     }
   }
 
-  private async pickEncoding() {
+  /** Like VS Code: Reopen with Encoding (decode the file differently) or Save with Encoding. */
+  async pickEncoding() {
     const doc = editors.active;
     if (!doc) return;
-    const enc = await showQuickPick(
-      ENCODINGS.map(([value, label]) => ({ label, description: value === doc.encoding ? "current" : "", value })),
-      { placeholder: "Select encoding to use when saving" },
+    const action = await showQuickPick(
+      [
+        ...(doc.path ? [{ label: "Reopen with Encoding", description: "Read the file again with another encoding", value: "reopen" as const }] : []),
+        { label: "Save with Encoding", description: "Write the file in another encoding", value: "save" as const },
+      ],
+      { placeholder: `Current encoding: ${encodingLabel(doc.encoding)}` },
     );
-    if (enc && enc !== doc.encoding) {
-      doc.encoding = enc;
-      doc.savedVersion = -1; // must be saved to take effect
-      editors.renderTabs();
-      this.render();
-    }
+    if (!action) return;
+    const enc = await showQuickPick(
+      ENCODINGS.map(([value, label]) => ({ label, description: value === doc.encoding ? "current" : value, value })),
+      {
+        placeholder: action === "reopen" ? "Select encoding to reopen the file with" : "Select encoding to save with",
+        activeIndex: Math.max(0, ENCODINGS.findIndex((e) => e[0] === doc.encoding)),
+      },
+    );
+    if (!enc) return;
+    if (action === "reopen") await editors.reopenWithEncoding(doc, enc);
+    else await editors.saveWithEncoding(doc, enc);
+    this.render();
   }
 
   private async pickIndent() {

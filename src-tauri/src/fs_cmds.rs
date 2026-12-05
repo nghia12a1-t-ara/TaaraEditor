@@ -1,6 +1,6 @@
 //! File-system commands used by the editor (open/save files, explorer tree).
 
-use encoding_rs::{Encoding, UTF_16LE, UTF_8, WINDOWS_1252};
+use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,8 @@ const MAX_FILE_SIZE: u64 = 64 * 1024 * 1024;
 #[derive(Serialize)]
 pub struct TextFile {
     pub content: String,
-    /// One of: "utf-8", "utf-8-bom", "utf-16le", "utf-16be", "windows-1252".
+    /// "utf-8", "utf-8-bom", "utf-16le", "utf-16be", or a WHATWG label such as
+    /// "windows-1252", "shift_jis", "gbk" (when detected or chosen with Reopen with Encoding).
     pub encoding: String,
 }
 
@@ -53,8 +54,28 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<TextFile, String> {
     }
 }
 
-pub(crate) fn encode(content: &str, encoding: &str) -> Vec<u8> {
-    match encoding {
+/// Decode with an encoding the user picked (Reopen with Encoding) instead of detecting it.
+/// A matching BOM is skipped; bytes that aren't valid become U+FFFD.
+pub(crate) fn decode_as(bytes: &[u8], encoding: &str) -> Result<TextFile, String> {
+    let (enc, name) = match encoding {
+        "utf-8" | "utf-8-bom" => (UTF_8, encoding),
+        "utf-16le" => (UTF_16LE, encoding),
+        "utf-16be" => (UTF_16BE, encoding),
+        other => (Encoding::for_label(other.as_bytes()).ok_or_else(|| format!("Unknown encoding: {other}"))?, other),
+    };
+    let body = match Encoding::for_bom(bytes) {
+        Some((bom_enc, len)) if bom_enc == enc => &bytes[len..],
+        _ => bytes,
+    };
+    let (text, _) = enc.decode_without_bom_handling(body);
+    Ok(TextFile { content: text.into_owned(), encoding: name.into() })
+}
+
+/// Encode for saving. Fails instead of writing something else when a character has no
+/// representation in the encoding (encoding_rs would write it as an HTML entity like `&#7899;`).
+pub(crate) fn encode(content: &str, encoding: &str) -> Result<Vec<u8>, String> {
+    Ok(match encoding {
+        "utf-8" => content.as_bytes().to_vec(),
         "utf-8-bom" => {
             let mut v = vec![0xEF, 0xBB, 0xBF];
             v.extend_from_slice(content.as_bytes());
@@ -68,24 +89,34 @@ pub(crate) fn encode(content: &str, encoding: &str) -> Vec<u8> {
             }
             v
         }
-        "windows-1252" => WINDOWS_1252.encode(content).0.into_owned(),
-        _ => content.as_bytes().to_vec(),
-    }
+        other => {
+            let enc = Encoding::for_label(other.as_bytes()).ok_or_else(|| format!("Unknown encoding: {other}"))?;
+            let (bytes, _, unmappable) = enc.encode(content);
+            if unmappable {
+                let bad = content.chars().find(|c| enc.encode(c.encode_utf8(&mut [0; 4])).2).unwrap_or('?');
+                return Err(format!("'{bad}' (U+{:04X}) can't be saved in {}. Save with another encoding, for example UTF-8.", bad as u32, enc.name()));
+            }
+            bytes.into_owned()
+        }
+    })
 }
 
 #[tauri::command]
-pub fn read_text_file(path: String) -> Result<TextFile, String> {
+pub fn read_text_file(path: String, encoding: Option<String>) -> Result<TextFile, String> {
     let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
     if meta.len() > MAX_FILE_SIZE {
         return Err(format!("File is too large ({} MB)", meta.len() / 1024 / 1024));
     }
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-    decode(&bytes)
+    match encoding {
+        Some(enc) => decode_as(&bytes, &enc),
+        None => decode(&bytes),
+    }
 }
 
 #[tauri::command]
 pub fn write_text_file(path: String, content: String, encoding: Option<String>) -> Result<(), String> {
-    let bytes = encode(&content, encoding.as_deref().unwrap_or("utf-8"));
+    let bytes = encode(&content, encoding.as_deref().unwrap_or("utf-8"))?;
     // Write to a temp file first so a failed save never truncates the original.
     let target = PathBuf::from(&path);
     let mut tmp_name = target.file_name().ok_or("Invalid file path")?.to_os_string();
@@ -98,6 +129,34 @@ pub fn write_text_file(path: String, content: String, encoding: Option<String>) 
         fs::write(&target, &bytes).map_err(|e2| format!("{e2} (rename failed: {e})"))?;
     }
     Ok(())
+}
+
+/// Show a file (selected) or folder in Windows File Explorer.
+#[tauri::command]
+pub fn reveal_in_file_explorer(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    if !p.is_absolute() || !p.exists() || path.contains('"') {
+        return Err(format!("{path} does not exist"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // raw_arg: explorer wants exactly /select,"<path>" (Rust's quoting would wrap the switch too).
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{path}\""))
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+        std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
@@ -184,7 +243,7 @@ mod tests {
     #[test]
     fn roundtrip_encodings() {
         for enc in ["utf-8", "utf-8-bom", "utf-16le", "utf-16be"] {
-            let bytes = encode("héllo\r\nworld", enc);
+            let bytes = encode("héllo\r\nworld", enc).unwrap();
             let file = decode(&bytes).unwrap();
             assert_eq!(file.content, "héllo\r\nworld");
             assert_eq!(file.encoding, enc);
@@ -192,7 +251,30 @@ mod tests {
         let latin = decode(&[0x63, 0x61, 0x66, 0xE9]).unwrap();
         assert_eq!(latin.content, "café");
         assert_eq!(latin.encoding, "windows-1252");
-        assert_eq!(encode("café", "windows-1252"), vec![0x63, 0x61, 0x66, 0xE9]);
+        assert_eq!(encode("café", "windows-1252").unwrap(), vec![0x63, 0x61, 0x66, 0xE9]);
+    }
+
+    #[test]
+    fn unmappable_characters_are_an_error() {
+        let err = encode("Xin chào thế giới", "windows-1252").unwrap_err();
+        assert!(err.contains("U+1EBF"), "{err}");
+        assert!(encode("x", "no-such-encoding").is_err());
+    }
+
+    #[test]
+    fn reopen_with_encoding() {
+        // "日本" in Shift_JIS.
+        let sjis = [0x93, 0xFA, 0x96, 0x7B];
+        assert_eq!(decode_as(&sjis, "shift_jis").unwrap().content, "日本");
+        assert_eq!(encode("日本", "shift_jis").unwrap(), sjis);
+        // Cyrillic in windows-1251 (auto-detection would say windows-1252).
+        let cyr = [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2];
+        assert_eq!(decode_as(&cyr, "windows-1251").unwrap().content, "Привет");
+        // A BOM of the chosen encoding is skipped, not shown.
+        let bom = [0xEF, 0xBB, 0xBF, b'a'];
+        assert_eq!(decode_as(&bom, "utf-8").unwrap().content, "a");
+        let le = encode("hi", "utf-16le").unwrap();
+        assert_eq!(decode_as(&le, "utf-16le").unwrap().content, "hi");
     }
 
     #[test]

@@ -46,6 +46,8 @@ export interface Settings {
   breakpoints: Record<string, { path: string; lines: number[] }>;
   /** Debug watch expressions. */
   watch: string[];
+  /** Bookmarked lines by lower-cased file path (bookmarks.ts). */
+  bookmarks: Record<string, { path: string; lines: number[] }>;
   /** Automatic updates from GitHub Releases. */
   update: { checkOnStartup: boolean; skipVersion: string };
   /** Remote SSH: hosts connected to before (not in ~/.ssh/config), newest first. */
@@ -65,6 +67,8 @@ export interface Settings {
     workspaceFile: string | null;
     openFiles: string[];
     activeFile: string | null;
+    /** Open files whose tab is pinned. */
+    pinnedFiles: string[];
   };
 }
 
@@ -107,13 +111,14 @@ const defaults: Settings = {
   terminal: { defaultShell: "" },
   breakpoints: {},
   watch: [],
+  bookmarks: {},
   update: { checkOnStartup: true, skipVersion: "" },
   remote: { recent: [] },
   onboarded: false,
   extConfig: {},
   extensionHost: { enabled: true, machineId: "" },
   copilot: { enabled: false },
-  session: { folder: null, extraFolders: [], workspaceFile: null, openFiles: [], activeFile: null },
+  session: { folder: null, extraFolders: [], workspaceFile: null, openFiles: [], activeFile: null, pinnedFiles: [] },
 };
 
 export const settings: Settings = structuredClone(defaults);

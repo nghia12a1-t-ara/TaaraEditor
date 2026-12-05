@@ -14,6 +14,10 @@ import { editors } from "./editor-manager";
 import { clearBackups, flushBackups, initHotExit, restoreBackups } from "./hot-exit";
 import { initFileConflicts } from "./file-conflicts";
 import { canGoBack, canGoForward, goBack, goForward, initNavHistory } from "./nav-history";
+import { applyLineOp, invertCaseSelections, type LineOp } from "./line-ops";
+import * as bookmarks from "./bookmarks";
+import { compareActiveWith, compareWithSelected, selectForCompare, selectedForCompare } from "./compare";
+import { invoke } from "@tauri-apps/api/core";
 import { type SymbolKind } from "./symbols";
 import { clangdDetails, clangdState, installClangd, onClangdStatus, registerClangdProviders, startClangd } from "./clangd";
 import { goToWorkspaceSymbol, indexWorkspace, initIndexing, onIndexStatus, registerNavigation } from "./navigation";
@@ -465,7 +469,7 @@ async function remoteConnect() {
   const auth = conn.auth.replace(/^key (.+)$/, (_, p: string) => `key ${basename(p)}`);
   const folder = await pickRemoteFolder(target, conn.home, `Open Folder on ${target} — signed in as ${conn.user} (${auth})`, false);
   if (!folder || folder === "local") return;
-  if (!(await editors.closeAll())) return;
+  if (!(await editors.closeAll(true))) return;
   await openFolder(remotePath(target, folder));
 }
 
@@ -506,7 +510,7 @@ async function openFolderDialog() {
 async function remoteClose() {
   const folder = settings.session.folder;
   if (!isRemote(folder)) return;
-  if (!(await editors.closeAll())) return;
+  if (!(await editors.closeAll(true))) return;
   await closeFolder();
   await disconnect(splitRemote(folder).label);
   updateRemoteStatus();
@@ -599,7 +603,7 @@ async function openWorkspaceFromFile() {
 }
 
 async function closeFolder() {
-  if (!(await editors.closeAll())) return;
+  if (!(await editors.closeAll(true))) return;
   settings.session.folder = null;
   closeWorkspace();
   saveSettings();
@@ -805,6 +809,8 @@ function updateTitle() {
 
 async function saveSession() {
   settings.session.openFiles = editors.docs.filter((d) => d.path).map((d) => d.path!);
+  settings.session.pinnedFiles = editors.docs.filter((d) => d.path && d.pinned).map((d) => d.path!);
+  bookmarks.flushBookmarks();
   settings.session.activeFile = editors.active?.path ?? null;
   await saveSettings(true);
 }
@@ -837,6 +843,51 @@ function registerCommands() {
     settings.hotExit = !settings.hotExit;
     saveSettings();
   });
+  // Line / case / blank operations (Notepad++'s Edit menu). Monaco's own actions keep their keys.
+  const lineOp = (op: LineOp) => () => editors.active && applyLineOp(editors.editor, op);
+  command("edit.duplicateLine", "Edit: Duplicate Line", "Shift+Alt+Down", () => editorAction("editor.action.copyLinesDownAction"));
+  command("edit.deleteLine", "Edit: Delete Line", "Ctrl+Shift+K", () => editorAction("editor.action.deleteLines"));
+  command("edit.moveLineUp", "Edit: Move Line Up", "Alt+Up", () => editorAction("editor.action.moveLinesUpAction"));
+  command("edit.moveLineDown", "Edit: Move Line Down", "Alt+Down", () => editorAction("editor.action.moveLinesDownAction"));
+  command("edit.joinLines", "Edit: Join Lines", undefined, () => editorAction("editor.action.joinLines"));
+  command("text.sortAsc", "Edit: Sort Lines Ascending", undefined, lineOp("sortAsc"));
+  command("text.sortDesc", "Edit: Sort Lines Descending", undefined, lineOp("sortDesc"));
+  command("text.sortAscIgnoreCase", "Edit: Sort Lines Ascending (Ignore Case)", undefined, lineOp("sortAscIgnoreCase"));
+  command("text.sortNumAsc", "Edit: Sort Lines as Numbers Ascending", undefined, lineOp("sortNumAsc"));
+  command("text.sortNumDesc", "Edit: Sort Lines as Numbers Descending", undefined, lineOp("sortNumDesc"));
+  command("text.reverse", "Edit: Reverse Line Order", undefined, lineOp("reverse"));
+  command("text.removeDuplicates", "Edit: Remove Duplicate Lines", undefined, lineOp("removeDuplicates"));
+  command("text.removeConsecutiveDuplicates", "Edit: Remove Consecutive Duplicate Lines", undefined, lineOp("removeConsecutiveDuplicates"));
+  command("text.removeEmpty", "Edit: Remove Empty Lines", undefined, lineOp("removeEmpty"));
+  command("text.removeBlank", "Edit: Remove Empty Lines (Containing Blank Characters)", undefined, lineOp("removeBlank"));
+  command("text.upper", "Edit: Convert to UPPERCASE", "Ctrl+Shift+U", () => editorAction("editor.action.transformToUppercase"));
+  command("text.lower", "Edit: Convert to lowercase", "Ctrl+U", () => editorAction("editor.action.transformToLowercase"));
+  command("text.title", "Edit: Convert to Title Case", undefined, () => editorAction("editor.action.transformToTitlecase"));
+  command("text.invertCase", "Edit: Invert Case", undefined, () => editors.active && invertCaseSelections(editors.editor));
+  command("text.camel", "Edit: Convert to camelCase", undefined, () => editorAction("editor.action.transformToCamelcase"));
+  command("text.pascal", "Edit: Convert to PascalCase", undefined, () => editorAction("editor.action.transformToPascalcase"));
+  command("text.snake", "Edit: Convert to snake_case", undefined, () => editorAction("editor.action.transformToSnakecase"));
+  command("text.kebab", "Edit: Convert to kebab-case", undefined, () => editorAction("editor.action.transformToKebabcase"));
+  command("text.trimLeading", "Edit: Trim Leading Whitespace", undefined, lineOp("trimLeading"));
+  command("text.trimBoth", "Edit: Trim Leading and Trailing Whitespace", undefined, lineOp("trimBoth"));
+  command("text.eolToSpace", "Edit: EOL to Space (Join All Lines)", undefined, lineOp("eolToSpace"));
+  command("text.tabsToSpaces", "Edit: TAB to Space", undefined, lineOp("tabsToSpaces"));
+  command("edit.spacesToTabs", "Edit: Space to TAB (Leading)", undefined, () => editorAction("editor.action.indentationToTabs"));
+  // Bookmarks (Notepad++ keys).
+  command("bookmark.toggle", "Bookmarks: Toggle Bookmark", "Ctrl+F2", bookmarks.toggleBookmark);
+  command("bookmark.next", "Bookmarks: Next Bookmark", "F2", () => bookmarks.nextBookmark(1));
+  command("bookmark.prev", "Bookmarks: Previous Bookmark", "Shift+F2", () => bookmarks.nextBookmark(-1));
+  command("bookmark.clear", "Bookmarks: Clear All Bookmarks in File", undefined, bookmarks.clearBookmarks);
+  command("bookmark.list", "Bookmarks: Go to Bookmark...", undefined, bookmarks.listBookmarks);
+  command("bookmark.matching", "Bookmarks: Bookmark Lines Containing...", undefined, bookmarks.bookmarkMatching);
+  command("bookmark.inverse", "Bookmarks: Inverse Bookmarks", undefined, bookmarks.inverseBookmarks);
+  command("bookmark.copy", "Bookmarks: Copy Bookmarked Lines", undefined, () => bookmarks.bookmarkedLinesAction("copy"));
+  command("bookmark.cut", "Bookmarks: Cut Bookmarked Lines", undefined, () => bookmarks.bookmarkedLinesAction("cut"));
+  command("bookmark.remove", "Bookmarks: Remove Bookmarked Lines", undefined, () => bookmarks.bookmarkedLinesAction("remove"));
+  command("bookmark.removeUnmarked", "Bookmarks: Remove Unmarked Lines", undefined, () => bookmarks.bookmarkedLinesAction("removeUnmarked"));
+  // Compare and encodings.
+  command("file.compareWith", "File: Compare Active File With...", undefined, compareActiveWith);
+  command("file.encoding", "File: Reopen or Save with Encoding...", undefined, () => statusBar.pickEncoding());
   command("go.back", "Go Back", "Alt+Left", goBack);
   command("go.forward", "Go Forward", "Alt+Right", goForward);
   command("file.quickOpen", "Go to File...", "Ctrl+P", quickOpen);
@@ -1005,6 +1056,8 @@ function buildMenuBar() {
         item("file.save", undefined, { disabled: !editors.active }),
         item("file.saveAs", undefined, { disabled: !editors.active }),
         item("file.saveAll", undefined, { disabled: !editors.dirtyDocs.length }),
+        item("file.encoding", "Encoding...", { disabled: !editors.active }),
+        item("file.compareWith", "Compare With...", { disabled: !editors.active?.path }),
         "-",
         {
           label: "Preferences",
@@ -1044,7 +1097,77 @@ function buildMenuBar() {
         item("edit.comment", undefined, { disabled: !editors.active }),
         item("edit.blockComment", undefined, { disabled: !editors.active }),
         item("edit.formatDocument", undefined, { disabled: !editors.active }),
-        item("edit.format", undefined, { disabled: !editors.active }),
+        "-",
+        {
+          label: "Line Operations",
+          disabled: !editors.active,
+          submenu: () => [
+            item("edit.duplicateLine", "Duplicate Line"),
+            item("edit.deleteLine", "Delete Line"),
+            item("edit.moveLineUp", "Move Line Up"),
+            item("edit.moveLineDown", "Move Line Down"),
+            item("edit.joinLines", "Join Lines"),
+            "-",
+            item("text.sortAsc", "Sort Lines Ascending"),
+            item("text.sortDesc", "Sort Lines Descending"),
+            item("text.sortAscIgnoreCase", "Sort Lines Ascending (Ignore Case)"),
+            item("text.sortNumAsc", "Sort Lines as Numbers Ascending"),
+            item("text.sortNumDesc", "Sort Lines as Numbers Descending"),
+            item("text.reverse", "Reverse Line Order"),
+            "-",
+            item("text.removeDuplicates", "Remove Duplicate Lines"),
+            item("text.removeConsecutiveDuplicates", "Remove Consecutive Duplicate Lines"),
+            item("text.removeEmpty", "Remove Empty Lines"),
+            item("text.removeBlank", "Remove Empty Lines (Containing Blank Characters)"),
+          ],
+        },
+        {
+          label: "Convert Case to",
+          disabled: !editors.active,
+          submenu: () => [
+            item("text.upper", "UPPERCASE"),
+            item("text.lower", "lowercase"),
+            item("text.title", "Title Case"),
+            item("text.invertCase", "iNVERT cASE"),
+            "-",
+            item("text.camel", "camelCase"),
+            item("text.pascal", "PascalCase"),
+            item("text.snake", "snake_case"),
+            item("text.kebab", "kebab-case"),
+          ],
+        },
+        {
+          label: "Blank Operations",
+          disabled: !editors.active,
+          submenu: () => [
+            item("edit.format", "Trim Trailing Whitespace"),
+            item("text.trimLeading", "Trim Leading Whitespace"),
+            item("text.trimBoth", "Trim Leading and Trailing Whitespace"),
+            item("text.eolToSpace", "EOL to Space"),
+            "-",
+            item("text.tabsToSpaces", "TAB to Space"),
+            item("edit.spacesToTabs", "Space to TAB (Leading)"),
+          ],
+        },
+        {
+          label: "Bookmarks",
+          disabled: !editors.active,
+          submenu: () => [
+            item("bookmark.toggle", "Toggle Bookmark"),
+            item("bookmark.next", "Next Bookmark", { disabled: !bookmarks.hasBookmarks() }),
+            item("bookmark.prev", "Previous Bookmark", { disabled: !bookmarks.hasBookmarks() }),
+            item("bookmark.list", "Go to Bookmark..."),
+            item("bookmark.clear", "Clear All Bookmarks", { disabled: !bookmarks.hasBookmarks() }),
+            "-",
+            item("bookmark.matching", "Bookmark Lines Containing..."),
+            item("bookmark.inverse", "Inverse Bookmarks"),
+            "-",
+            item("bookmark.copy", "Copy Bookmarked Lines", { disabled: !bookmarks.hasBookmarks() }),
+            item("bookmark.cut", "Cut Bookmarked Lines", { disabled: !bookmarks.hasBookmarks() }),
+            item("bookmark.remove", "Remove Bookmarked Lines", { disabled: !bookmarks.hasBookmarks() }),
+            item("bookmark.removeUnmarked", "Remove Unmarked Lines", { disabled: !bookmarks.hasBookmarks() }),
+          ],
+        },
       ],
     },
     {
@@ -1294,6 +1417,23 @@ async function main() {
   editors.init($("editor-host"), $("tabs"), $("welcome"));
   editors.startDiskWatch();
   initFileConflicts();
+  editors.tabMenuExtras = (doc) => {
+    const path = doc.path;
+    if (!path) return [];
+    const root = settings.session.folder;
+    const sel = selectedForCompare();
+    return [
+      "-",
+      { label: "Copy Path", action: () => navigator.clipboard.writeText(path) },
+      { label: "Copy Relative Path", action: () => navigator.clipboard.writeText(root ? relativePath(root, path) : path) },
+      { label: "Reveal in Explorer View", action: () => (editors.activate(doc), showView("explorer")) },
+      ...(isRemote(path) ? [] : [{ label: "Reveal in File Explorer", action: () => void invoke("reveal_in_file_explorer", { path }).catch((e) => message(errorMessage(e), { title: "Taara Editor", kind: "error" })) }]),
+      "-",
+      { label: "Select for Compare", action: () => selectForCompare(path) },
+      { label: sel ? `Compare with '${basename(sel)}'` : "Compare with Selected", disabled: !sel || samePath(sel, path), action: () => void compareWithSelected(path) },
+      { label: "Compare With...", action: () => (editors.activate(doc), void compareActiveWith()) },
+    ];
+  };
   registerCommands();
   registerLanguageFeatures();
   initIndexing();
@@ -1391,6 +1531,11 @@ async function main() {
   // Unsaved changes and untitled tabs of the last session (hot exit, or a crash).
   await restoreBackups();
   initHotExit();
+  for (const p of settings.session.pinnedFiles ?? []) {
+    const d = editors.findByPath(p);
+    if (d) editors.setPinned(d, true);
+  }
+  bookmarks.initBookmarks();
   if (activeFile) {
     const d = editors.findByPath(activeFile);
     if (d) editors.activate(d);

@@ -9,7 +9,7 @@ import { extractSymbols, type Sym } from "./symbols";
 import { isRemote, remotePath } from "./remote";
 import { fileIcon, onIconThemeChange } from "./file-icons";
 import { h, icon } from "./ui/dom";
-import { showMenu } from "./ui/menu";
+import { showMenu, type MenuItem } from "./ui/menu";
 
 /** Monaco URI for a local path or an ssh://host/path remote path. */
 export function uriFor(path: string): monaco.Uri {
@@ -37,6 +37,10 @@ export interface Doc {
   cleanWhenDeleted?: number;
   /** Disk stamp of an outside change the user was told about while the doc had unsaved edits. */
   conflictStamp?: string;
+  /** The encoding was chosen by the user (Reopen / Save with Encoding): reloads keep it. */
+  encodingForced?: boolean;
+  /** Pinned tab: kept at the start of its group, not closed by Close Others / All / to the Right. */
+  pinned?: boolean;
 }
 
 /** What hot exit stores for an unsaved document. */
@@ -560,14 +564,40 @@ class EditorManager {
   }
 
   async closeOthers(keep: Doc) {
-    for (const d of [...this.docs]) if (d !== keep && !(await this.close(d))) return false;
+    for (const d of [...this.docs]) if (d !== keep && !d.pinned && !(await this.close(d))) return false;
     return true;
   }
 
-  async closeAll(): Promise<boolean> {
-    for (const d of [...this.docs]) if (!(await this.close(d))) return false;
+  /** Close every tab (pinned ones too only with `includePinned`, e.g. when the folder closes). */
+  async closeAll(includePinned = false): Promise<boolean> {
+    for (const d of [...this.docs]) if ((includePinned || !d.pinned) && !(await this.close(d))) return false;
     return true;
   }
+
+  /** Close the tabs after `doc` in its group. */
+  async closeToTheRight(doc: Doc) {
+    const group = this.groupDocs(doc.group ?? 1);
+    for (const d of group.slice(group.indexOf(doc) + 1)) if (!d.pinned && !(await this.close(d))) return false;
+    return true;
+  }
+
+  /** Close the tabs without unsaved changes. */
+  async closeSaved() {
+    for (const d of [...this.docs]) if (!d.pinned && !this.isDirty(d)) await this.close(d);
+  }
+
+  /** Pin / unpin: pinned tabs come first in their group. */
+  setPinned(doc: Doc, pinned: boolean) {
+    doc.pinned = pinned;
+    this.docs.splice(this.docs.indexOf(doc), 1);
+    const lastPinned = this.docs.reduce((at, d, i) => (d.pinned && (d.group ?? 1) === (doc.group ?? 1) ? i : at), -1);
+    this.docs.splice(lastPinned + 1, 0, doc);
+    this.renderTabs();
+    this.emit("docs");
+  }
+
+  /** More tab context menu items, added by main.ts (compare, reveal...). */
+  tabMenuExtras: ((doc: Doc) => MenuItem[]) | null = null;
 
   /** Confirm all unsaved changes (used before quitting). */
   async confirmAll(): Promise<boolean> {
@@ -698,9 +728,9 @@ class EditorManager {
    * Replace the document's content with the file on disk (one undo step) and mark it saved.
    * Returns false if the file can't be read.
    */
-  async reloadFromDisk(doc: Doc): Promise<boolean> {
+  async reloadFromDisk(doc: Doc, encoding = doc.encodingForced ? doc.encoding : undefined): Promise<boolean> {
     if (!doc.path) return false;
-    const file = await api.readTextFile(doc.path).catch(() => null);
+    const file = await api.readTextFile(doc.path, encoding).catch(() => null);
     if (!file || !this.docs.includes(doc)) return false;
     const model = doc.model;
     const changed = file.content !== model.getValue();
@@ -718,6 +748,43 @@ class EditorManager {
     this.emit("content");
     if (changed) this.reloadedListeners.forEach((l) => l(doc));
     return true;
+  }
+
+  /** Read the file again, decoded with `encoding`. Unsaved changes are discarded (after asking). */
+  async reopenWithEncoding(doc: Doc, encoding: string): Promise<boolean> {
+    if (!doc.path) return false;
+    if (this.isDirty(doc)) {
+      const answer = await message(`Reopening ${doc.title} with another encoding discards your unsaved changes.`, {
+        title: "Taara Editor",
+        kind: "warning",
+        buttons: { ok: "Discard and Reopen", cancel: "Cancel" },
+      });
+      if (answer !== "Discard and Reopen" && answer !== "Ok") return false;
+    }
+    try {
+      await api.readTextFile(doc.path, encoding);
+    } catch (e) {
+      await message(`Cannot reopen ${doc.title}\n\n${errorMessage(e)}`, { title: "Taara Editor", kind: "error" });
+      return false;
+    }
+    doc.encodingForced = true;
+    const ok = await this.reloadFromDisk(doc, encoding);
+    this.emit("active");
+    return ok;
+  }
+
+  /** Save with another encoding; the old one is kept if the content can't be written in it. */
+  async saveWithEncoding(doc: Doc, encoding: string): Promise<boolean> {
+    const old = { encoding: doc.encoding, forced: doc.encodingForced };
+    doc.encoding = encoding;
+    doc.encodingForced = true;
+    const ok = await this.save(doc);
+    if (!ok) {
+      doc.encoding = old.encoding;
+      doc.encodingForced = old.forced;
+    }
+    this.emit("active");
+    return ok;
   }
 
   private conflictListeners: ((doc: Doc) => void)[] = [];
@@ -1110,39 +1177,56 @@ class EditorManager {
       fileIcon(doc.title),
       h("span", { class: "tab-label", text: doc.title }),
       (counts.get(doc.title) ?? 0) > 1 && doc.path ? h("span", { class: "tab-desc", text: basename(dirname(doc.path)) }) : null,
-      h(
-        "span",
-        {
-          class: "tab-close",
-          title: "Close (Ctrl+W)",
-          onclick: (e: Event) => {
-            e.stopPropagation();
-            this.close(doc);
-          },
-        },
-        icon("close"),
-      ),
+      doc.pinned
+        ? h(
+            "span",
+            {
+              class: "tab-close tab-pin",
+              title: "Unpin",
+              onclick: (e: Event) => {
+                e.stopPropagation();
+                this.setPinned(doc, false);
+              },
+            },
+            icon("pin"),
+          )
+        : h(
+            "span",
+            {
+              class: "tab-close",
+              title: "Close (Ctrl+W)",
+              onclick: (e: Event) => {
+                e.stopPropagation();
+                this.close(doc);
+              },
+            },
+            icon("close"),
+          ),
     );
+    if (doc.pinned) tab.classList.add("pinned");
     tab.addEventListener("mousedown", (e) => {
       if (e.button === 0) this.activate(doc);
     });
     tab.addEventListener("auxclick", (e) => {
-      if (e.button === 1) this.close(doc);
+      if (e.button === 1 && !doc.pinned) this.close(doc);
     });
     tab.addEventListener("contextmenu", (e) => {
       e.preventDefault();
+      const group = this.groupDocs(doc.group ?? 1);
       showMenu(
         [
           { label: "Close", shortcut: "Ctrl+W", action: () => this.close(doc) },
           { label: "Close Others", action: () => this.closeOthers(doc) },
+          { label: "Close to the Right", disabled: group.indexOf(doc) === group.length - 1, action: () => this.closeToTheRight(doc) },
+          { label: "Close Saved", action: () => this.closeSaved() },
           { label: "Close All", action: () => this.closeAll() },
           { label: "Reopen Closed Editor", shortcut: "Ctrl+Shift+T", disabled: !this.canReopenClosed, action: () => this.reopenClosed() },
           "-",
+          { label: doc.pinned ? "Unpin" : "Pin", action: () => this.setPinned(doc, !doc.pinned) },
           doc.group === 2
             ? { label: "Move to Main Group", shortcut: "Ctrl+\\", action: () => this.moveDoc(doc, 1) }
             : { label: "Move to Right Group (Split)", shortcut: "Ctrl+\\", action: () => this.moveDoc(doc, 2) },
-          "-",
-          { label: "Copy Path", disabled: !doc.path, action: () => navigator.clipboard.writeText(doc.path!) },
+          ...(this.tabMenuExtras?.(doc) ?? []),
         ],
         e.clientX,
         e.clientY,
@@ -1164,6 +1248,10 @@ class EditorManager {
       e.stopPropagation();
       const [moved] = this.docs.splice(from, 1);
       this.docs.splice(to, 0, moved);
+      // Dropped among pinned tabs = pinned; after them = not pinned.
+      const prev = this.docs.slice(0, this.docs.indexOf(moved)).filter((d) => (d.group ?? 1) === (moved.group ?? 1)).pop();
+      const next = this.docs.slice(this.docs.indexOf(moved) + 1).find((d) => (d.group ?? 1) === (moved.group ?? 1));
+      moved.pinned = moved.pinned ? !!(next?.pinned || prev?.pinned) : !!next?.pinned;
       this.draggingDoc = null;
       this.renderTabs();
     });
