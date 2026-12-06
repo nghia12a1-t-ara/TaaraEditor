@@ -36,7 +36,8 @@ export interface ExtHostDeps {
   openFolder(path: string): Promise<void>;
   reloadWindow(): void;
   /** Sidebar views contributed by extensions (activity bar entries). */
-  addSidebarView(v: { id: string; title: string; iconCss: string; el: HTMLElement; onVisibility: (visible: boolean) => void }): void;
+  /** `aliases`: ids of containers merged into this one (a saved session may name them). */
+  addSidebarView(v: { id: string; title: string; iconCss: string; el: HTMLElement; onVisibility: (visible: boolean) => void; aliases?: string[] }): void;
   removeSidebarView(id: string): void;
   revealSidebarView(id: string): void;
   /** workspace.updateWorkspaceFolders changed the folders of the window. */
@@ -594,7 +595,10 @@ async function builtinCommand(id: string, args: any[]): Promise<{ handled: boole
   const container = /^workbench\.view\.extension\.(.+)$/.exec(id);
   const containerId = container ? (containerAlias.get(container[1]) ?? container[1]) : "";
   if (container && containers.has(containerId)) {
-    deps.revealSidebarView(`ext:${containerId}`);
+    // A merged twin (e.g. Claude Code's chat under its Sessions icon): expand its own section.
+    const own = containerId !== container[1] ? containers.get(containerId)!.views.find((v) => v.source === container[1] && evalWhen(v.when) && evalWhen(v.containerWhen)) : undefined;
+    if (own) await revealView(own.id);
+    else deps.revealSidebarView(`ext:${containerId}`);
     return { handled: true };
   }
   if (/^workbench\.action\.(newGroup|splitEditor|focus(Left|Right|Above|Below|Next|Previous|First|Second|Third)Group|moveEditorTo|moveEditorToNewWindow|joinTwoGroups|joinAllGroups|closeGroup|closeEditorsInGroup|evenEditorWidths|toggleEditorGroupLayout|(un)?lockEditorGroup|(un)?pinEditor|keepEditor)/.test(id))
@@ -777,7 +781,8 @@ interface Container {
   iconCss: string;
   when?: string;
   el: HTMLElement;
-  views: { id: string; name: string; when?: string; containerWhen?: string; collapsed: boolean }[];
+  /** `source`: the manifest container a view came from (differs from `id` for merged twins). */
+  views: { id: string; name: string; when?: string; containerWhen?: string; collapsed: boolean; source: string }[];
   shown: boolean;
   visible: boolean;
 }
@@ -821,7 +826,12 @@ async function registerViewContainers(exts: ExtensionInfo[]) {
   for (const e of exts) {
     const c = e.manifest?.contributes ?? {};
     const mine: Container[] = [];
-    for (const vc of [...(c.viewsContainers?.activitybar ?? []), ...(c.viewsContainers?.secondarySidebar ?? []), ...(c.viewsContainers?.panel ?? [])]) {
+    // Activity bar containers without a `when` come first: when twins are merged below, the first
+    // one is the expanded section, and that is the one VS Code shows for the icon. (Claude Code:
+    // Sessions, with Account & Usage, rather than the chat VS Code puts in its secondary sidebar.)
+    const unconditional = (c.viewsContainers?.activitybar ?? []).filter((vc: any) => !vc?.when);
+    const rest = [...(c.viewsContainers?.activitybar ?? []).filter((vc: any) => vc?.when), ...(c.viewsContainers?.secondarySidebar ?? []), ...(c.viewsContainers?.panel ?? [])];
+    for (const vc of [...unconditional, ...rest]) {
       if (!vc?.id || containers.has(vc.id) || containerAlias.has(vc.id)) continue;
       const icon = await iconCss(e, vc.icon);
       const title = vc.title ?? vc.id;
@@ -830,7 +840,7 @@ async function registerViewContainers(exts: ExtensionInfo[]) {
       const twin = mine.find((x) => x.title === title && x.iconCss === icon);
       const views = (c.views?.[vc.id] ?? [])
         .filter((v: any) => v?.id && (v.type === "webview" || !v.type))
-        .map((v: any) => ({ id: v.id, name: typeof v.name === "string" ? v.name : v.id, when: v.when, containerWhen: vc.when, collapsed: !!twin }));
+        .map((v: any) => ({ id: v.id, name: typeof v.name === "string" ? v.name : v.id, when: v.when, containerWhen: vc.when, collapsed: !!twin, source: vc.id }));
       if (!views.length) continue;
       if (twin) {
         twin.views.push(...views);
@@ -858,6 +868,7 @@ function updateContainers() {
         title: c.title,
         iconCss: c.iconCss,
         el: c.el,
+        aliases: [...containerAlias].filter(([, to]) => to === c.id).map(([from]) => `ext:${from}`),
         onVisibility: (v) => {
           c.visible = v;
           if (v) renderContainer(c);

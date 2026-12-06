@@ -16,6 +16,7 @@ import { initFileConflicts } from "./file-conflicts";
 import { canGoBack, canGoForward, goBack, goForward, initNavHistory } from "./nav-history";
 import { applyLineOp, invertCaseSelections, type LineOp } from "./line-ops";
 import * as bookmarks from "./bookmarks";
+import * as tokenStyles from "./token-styles";
 import { compareActiveWith, compareWithSelected, selectForCompare, selectedForCompare } from "./compare";
 import { editorPrefOptions } from "./preferences";
 import { FAVORITE_LANGUAGES, allLanguages, languageMenu, setDocLanguage } from "./language-menu";
@@ -199,7 +200,7 @@ function setSidebarVisible(v: boolean) {
   saveSettings();
 }
 
-function addSidebarView(v: { id: string; title: string; iconCss: string; el: HTMLElement; onVisibility: (visible: boolean) => void }) {
+function addSidebarView(v: { id: string; title: string; iconCss: string; el: HTMLElement; onVisibility: (visible: boolean) => void; aliases?: string[] }) {
   removeSidebarView(v.id);
   const mask = h("span", { class: "activity-mask" });
   if (v.iconCss) mask.style.setProperty("--icon", v.iconCss);
@@ -207,7 +208,7 @@ function addSidebarView(v: { id: string; title: string; iconCss: string; el: HTM
   button.addEventListener("click", () => showView(v.id, true));
   $("activitybar").querySelector(".activity-spacer")!.before(button);
   extViews.set(v.id, { title: v.title, el: v.el, onVisibility: v.onVisibility, button });
-  if (wantedView === v.id) {
+  if (wantedView === v.id || v.aliases?.includes(wantedView)) {
     wantedView = "";
     showView(v.id);
   }
@@ -960,6 +961,16 @@ function registerCommands() {
   command("bookmark.cut", "Bookmarks: Cut Bookmarked Lines", undefined, () => bookmarks.bookmarkedLinesAction("cut"));
   command("bookmark.remove", "Bookmarks: Remove Bookmarked Lines", undefined, () => bookmarks.bookmarkedLinesAction("remove"));
   command("bookmark.removeUnmarked", "Bookmarks: Remove Unmarked Lines", undefined, () => bookmarks.bookmarkedLinesAction("removeUnmarked"));
+  // Token styles (Notepad++'s "Style all occurrences of token" / "Style one token").
+  tokenStyles.TOKEN_STYLES.forEach((st, i) => {
+    command(`tokenStyle.all${i + 1}`, `Style Token: Style All Occurrences Using ${st.name} Style`, undefined, () => tokenStyles.styleAllOccurrences(i));
+    command(`tokenStyle.one${i + 1}`, `Style Token: Style One Token Using ${st.name} Style`, undefined, () => tokenStyles.styleOneToken(i));
+    command(`tokenStyle.clear${i + 1}`, `Style Token: Clear ${st.name} Style`, undefined, () => tokenStyles.clearStyle(i));
+  });
+  command("tokenStyle.clearAll", "Style Token: Clear All Styles", undefined, () => tokenStyles.clearStyle());
+  command("tokenStyle.next", "Style Token: Jump to Next Styled Text", undefined, () => tokenStyles.nextStyledToken(1));
+  command("tokenStyle.prev", "Style Token: Jump to Previous Styled Text", undefined, () => tokenStyles.nextStyledToken(-1));
+  command("tokenStyle.copy", "Style Token: Copy Styled Text", undefined, () => tokenStyles.copyStyledText());
   // Compare and encodings.
   command("file.compareWith", "File: Compare Active File With...", undefined, compareActiveWith);
   command("file.encoding", "File: Reopen or Save with Encoding...", undefined, () => statusBar.pickEncoding());
@@ -1275,6 +1286,24 @@ function buildMenuBar() {
             item("bookmark.remove", "Remove Bookmarked Lines", { disabled: !bookmarks.hasBookmarks() }),
             item("bookmark.removeUnmarked", "Remove Unmarked Lines", { disabled: !bookmarks.hasBookmarks() }),
           ],
+        },
+        {
+          label: "Style Token",
+          disabled: !editors.active,
+          submenu: () => {
+            const per = (prefix: string, label: (name: string) => string, needsStyle = false) =>
+              tokenStyles.TOKEN_STYLES.map((st, i) => item(`${prefix}${i + 1}`, `${st.swatch}  ${label(st.name)}`, needsStyle ? { disabled: !tokenStyles.hasTokenStyles(i) } : {}));
+            const any = tokenStyles.hasTokenStyles();
+            return [
+              { label: "Style All Occurrences of Token", submenu: () => per("tokenStyle.all", (n) => `Using ${n} Style`) },
+              { label: "Style One Token", submenu: () => per("tokenStyle.one", (n) => `Using ${n} Style`) },
+              { label: "Clear Style", disabled: !any, submenu: () => [...per("tokenStyle.clear", (n) => `Clear ${n} Style`, true), "-", item("tokenStyle.clearAll", "Clear All Styles")] },
+              "-",
+              item("tokenStyle.next", "Jump to Next Styled Text", { disabled: !any }),
+              item("tokenStyle.prev", "Jump to Previous Styled Text", { disabled: !any }),
+              item("tokenStyle.copy", "Copy Styled Text", { disabled: !any }),
+            ];
+          },
         },
       ],
     },
@@ -1719,6 +1748,7 @@ async function main() {
     if (d) editors.setPinned(d, true);
   }
   bookmarks.initBookmarks();
+  tokenStyles.initTokenStyles((id) => void exec(id));
   if (activeFile) {
     const d = editors.findByPath(activeFile);
     if (d) editors.activate(d);

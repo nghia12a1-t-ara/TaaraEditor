@@ -23,6 +23,7 @@ Help → Welcome Tour.
 | Editing | Monaco: multi-cursor, find/replace with regex, folding, bracket colorization, minimap, sticky scroll, word-based completion |
 | Line / case / blank operations | Edit menu, like Notepad++: duplicate / delete / move / join lines; sort ascending, descending, ignoring case or as numbers; reverse; remove duplicate, consecutive duplicate, empty or blank lines; UPPERCASE (Ctrl+Shift+U), lowercase (Ctrl+U), Title Case, iNVERT cASE, camelCase, PascalCase, snake_case, kebab-case; trim leading / trailing whitespace, EOL to space, TAB to space, space to TAB. They apply to the selected lines, or to the whole file |
 | Bookmarks | Ctrl+F2 toggles, F2 / Shift+F2 jump to the next / previous one, Go to Bookmark lists them in all open files. Bookmark Lines Containing… (text or `/regex/`), Inverse, Copy / Cut / Remove Bookmarked Lines, Remove Unmarked Lines. Saved per file |
+| Style Token | Like Notepad++: right click (or Edit → Style Token) → Style all occurrences of token / Style one token / Clear style, with five colors. Uses the selection, or the word at the cursor (whole word, case sensitive). Jump to Next / Previous Styled Text, Copy Styled Text. Shown in the scrollbar and minimap; not saved |
 | Macros | Like Notepad++ (Macro menu): **Start / Stop Recording** (Ctrl+Shift+R, **● REC** in the status bar) records typing, cursor moves, deletes, paste, editor commands and Taara commands (not mouse clicks); **Playback** (Ctrl+Alt+R); **Run a Macro Multiple Times…** (a count, or until the end of the file); **Save Current Recorded Macro…**, saved macros listed in the Macro menu, Load / Delete Saved Macro. Playback is one undo step |
 | Compare | Compare any two files side by side: Select for Compare / Compare with Selected in the Explorer and tab menus, or File → Compare With… (open, recent or any file). An open file's right side is editable |
 | Files | Open file/folder, tabs (drag to reorder, middle-click to close), dirty markers, Save/Save As/Save All, CRLF/LF. **Encodings**: UTF-8 (with or without BOM), UTF-16 LE/BE detected; **Reopen with Encoding** / **Save with Encoding** (status bar or File → Encoding…) for Windows 1250–1258, ISO 8859-2/15, KOI8-R, CP 866, Shift JIS, EUC-JP, GBK, GB 18030, Big5, EUC-KR; saving refuses characters the encoding can't hold instead of corrupting them. Tab menu: Pin, Close Others / to the Right / Saved / All, Copy (Relative) Path, Reveal in Explorer view / File Explorer. **Open Recent** (folders and files), **Reopen Closed Editor** (Ctrl+Shift+T). One window: opening a file from Windows ("Open with", double-click) adds a tab to the running editor |
@@ -178,6 +179,7 @@ TaaraEditor/
 │   ├── nav-history.ts          # Go Back / Go Forward
 │   ├── line-ops.ts             # Line, case and blank operations
 │   ├── bookmarks.ts            # Bookmarks (Ctrl+F2 / F2)
+│   ├── token-styles.ts         # Style Token (Notepad++ token highlighting)
 │   ├── compare.ts              # Compare two files
 │   ├── encodings.ts            # Encodings for Reopen / Save with Encoding
 │   ├── preferences.ts          # Editor settings -> Monaco options
@@ -293,7 +295,9 @@ extension can't freeze the editor. The host starts only when an enabled extensio
   no chat UI; the value types (`LanguageModelTextPart`, `LanguageModelToolResult`...) exist.
 - View containers of one extension that share a title and icon (Claude Code's chat and sessions,
   which VS Code splits between its two sidebars) get one activity bar entry with collapsible
-  sections.
+  sections. The section VS Code shows for the icon (an activity bar container with no `when`)
+  comes first and open: for Claude Code that is Sessions, with Account & Usage and the session
+  list; the sidebar chat is the collapsed section below it.
 - Files changed outside Taara (by `claude`, git, a build...) are reloaded automatically when they
   have no unsaved changes (undo still works).
 - Remote (ssh://) folders: extensions run locally and don't see the remote folder yet.
