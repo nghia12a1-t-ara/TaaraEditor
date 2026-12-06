@@ -2,7 +2,8 @@
 // for documents moved to the right group (split editor).
 import { invoke } from "@tauri-apps/api/core";
 import { message, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { monaco, languageForPath } from "./monaco-setup";
+import { monaco, languageForPath, languageForFile, extensionForLanguage } from "./monaco-setup";
+import { hasNoExtension } from "./language-detect";
 import { api, basename, dirname, errorMessage, samePath } from "./api";
 import { addRecentFile, saveSettings, settings } from "./settings";
 import { editorPrefOptions, newFileEol } from "./preferences";
@@ -264,7 +265,7 @@ class EditorManager {
     const existing = monaco.editor.getModel(uri);
     if (existing) return existing;
     const file = await api.readTextFile(path);
-    return monaco.editor.createModel(file.content, languageForPath(path), uri);
+    return monaco.editor.createModel(file.content, languageForFile(path, file.content), uri);
   }
 
   async open(path: string, reveal: RevealOptions = {}): Promise<Doc | null> {
@@ -283,7 +284,7 @@ class EditorManager {
         const uri = uriFor(path);
         let model = monaco.editor.getModel(uri);
         if (model) model.setValue(file.content);
-        else model = monaco.editor.createModel(file.content, languageForPath(path), uri);
+        else model = monaco.editor.createModel(file.content, languageForFile(path, file.content), uri);
         doc = {
           uri,
           path,
@@ -822,8 +823,12 @@ class EditorManager {
 
   async saveAs(doc: Doc | null = this.active): Promise<boolean> {
     if (!doc) return false;
+    // An untitled document whose language was set (Language menu) gets that language's extension.
+    const lang = doc.model.getLanguageId();
+    const ext = !doc.path && lang !== "plaintext" && !/\.[^.]+$/.test(doc.title) ? (extensionForLanguage(lang) ?? "") : "";
+    const name = doc.title + ext;
     const target = await saveDialog({
-      defaultPath: doc.path ?? (settings.session.folder ? `${settings.session.folder}\\${doc.title}` : doc.title),
+      defaultPath: doc.path ?? (settings.session.folder ? `${settings.session.folder}\\${name}` : name),
     });
     if (!target) return false;
     if (doc.path && samePath(doc.path, target)) return this.save(doc);
@@ -833,7 +838,9 @@ class EditorManager {
     // Re-home the content in a model with the new URI / language.
     const uri = uriFor(target);
     monaco.editor.getModel(uri)?.dispose();
-    const model = monaco.editor.createModel(doc.model.getValue(), languageForPath(target), uri);
+    // Saved without an extension the name says nothing: keep the language the document had.
+    const byName = languageForFile(target, doc.model.getValue());
+    const model = monaco.editor.createModel(doc.model.getValue(), byName === "plaintext" && hasNoExtension(target) ? lang : byName, uri);
     const old = doc.model;
     const ed = this.editorShowing(doc);
     const view = ed ? ed.saveViewState() : doc.viewState;

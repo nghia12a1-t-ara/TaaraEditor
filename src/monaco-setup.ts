@@ -1,6 +1,7 @@
 // Monaco with all editor features but only the languages we need, to keep the
 // bundle small. Extra languages come from VS Code extensions (.vsix).
 import "monaco-editor/esm/vs/editor/edcore.main.js";
+import { hasNoExtension, languageFromContent } from "./language-detect";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
 
 import "monaco-editor/esm/vs/basic-languages/cpp/cpp.contribution.js";
@@ -57,6 +58,19 @@ export function languageForPath(path: string): string {
     }
   }
   return best?.id ?? "plaintext";
+}
+
+/** Language of a file from its name, or for a file without an extension from its first line (#!/bin/bash...). */
+export function languageForFile(path: string, content: string): string {
+  const byName = languageForPath(path);
+  if (byName !== "plaintext" || !hasNoExtension(path)) return byName;
+  const guess = languageFromContent(content);
+  return guess && monaco.languages.getLanguages().some((l) => l.id === guess) ? guess : byName;
+}
+
+/** First extension of a language (".c" for C), for naming new files. */
+export function extensionForLanguage(id: string): string | undefined {
+  return monaco.languages.getLanguages().find((l) => l.id === id)?.extensions?.[0];
 }
 
 export function languageName(id: string): string {

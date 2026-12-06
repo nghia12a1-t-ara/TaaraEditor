@@ -18,6 +18,7 @@ import { applyLineOp, invertCaseSelections, type LineOp } from "./line-ops";
 import * as bookmarks from "./bookmarks";
 import { compareActiveWith, compareWithSelected, selectForCompare, selectedForCompare } from "./compare";
 import { editorPrefOptions } from "./preferences";
+import { FAVORITE_LANGUAGES, allLanguages, languageMenu, setDocLanguage } from "./language-menu";
 import { initEditorConfig, reapplyEditorConfig } from "./editorconfig";
 import { initSaveParticipants } from "./save-participants";
 import { initAutoSave } from "./autosave";
@@ -1100,7 +1101,13 @@ function registerCommands() {
     if (m) macro.deleteMacro(m.name);
   });
   command("view.iconTheme", "Preferences: File Icon Theme", undefined, pickIconTheme);
-  command("view.language", "Change Language Mode", undefined, () => statusBar.pickLanguage());
+  command("view.language", "Change Language Mode", "Ctrl+K M", () => statusBar.pickLanguage());
+  // The usual languages are also commands (palette, or a key in Keyboard Shortcuts).
+  for (const id of FAVORITE_LANGUAGES) {
+    const lang = allLanguages().find((l) => l.id === id);
+    if (lang) command(`language.${id}`, `Language: ${lang.label}`, undefined, () => editors.active && setDocLanguage(editors.active, id));
+  }
+  command("language.plaintext", "Language: None (Plain Text)", undefined, () => editors.active && setDocLanguage(editors.active, "plaintext"));
   command("ext.install", "Extensions: Install from VSIX...", undefined, () => {
     showView("extensions");
     extensionsView.pickAndInstall();
@@ -1290,6 +1297,10 @@ function buildMenuBar() {
         item("view.iconTheme", "File Icon Theme..."),
         item("view.language", "Language Mode...", { disabled: !editors.active }),
       ],
+    },
+    {
+      label: "Language",
+      items: () => [...languageMenu(), "-", item("view.language", "Change Language Mode...", { disabled: !editors.active })],
     },
     {
       label: "Go",

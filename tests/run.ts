@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { interpretProps, matchesGlob, parseEditorConfig, resolveProps } from "../src/editorconfig-core.ts";
 import { transformLines } from "../src/line-transform.ts";
+import { groupByLetter, hasNoExtension, languageFromContent } from "../src/language-detect.ts";
 import { comboFromEvent, displayCombo, needsModifier, normalizeBinding, normalizeCombo } from "../src/keys.ts";
 
 let failed = 0;
@@ -137,6 +138,26 @@ test("combos display and round-trip", () => {
   for (const d of ["Ctrl+Shift+K", "Alt+Left", "Ctrl+PageDown", "F5", "Shift+F12", "Ctrl+Space", "Ctrl+K Ctrl+T", "Ctrl+`"]) assert.equal(displayCombo(normalizeBinding(d)), d);
   assert.ok(needsModifier("a") && needsModifier("shift+a") && needsModifier("arrowleft"));
   assert.ok(!needsModifier("ctrl+a") && !needsModifier("f5") && !needsModifier("shift+f5") && !needsModifier("alt+arrowleft"));
+});
+
+// ---------------------------------------------------------------- language detection
+test("language from the first line", () => {
+  assert.equal(languageFromContent("#!/bin/bash\necho hi"), "shell");
+  assert.equal(languageFromContent("#!/usr/bin/env python3\nprint(1)"), "python");
+  assert.equal(languageFromContent("#! /bin/sh"), "shell");
+  assert.equal(languageFromContent("﻿<?xml version=\"1.0\"?>"), "xml");
+  assert.equal(languageFromContent("<!DOCTYPE html>\r\n<html>"), "html");
+  assert.equal(languageFromContent("#!/usr/bin/perl"), null);
+  assert.equal(languageFromContent("int main(void) {}"), null);
+});
+test("files without an extension", () => {
+  assert.ok(hasNoExtension("C:\\x\\build") && hasNoExtension("/home/u/.bashrc") && hasNoExtension("Makefile"));
+  assert.ok(!hasNoExtension("C:\\x.y\\main.c") && !hasNoExtension("a.txt"));
+});
+test("languages grouped by letter", () => {
+  const g = groupByLetter([{ id: "python", label: "Python" }, { id: "c", label: "C" }, { id: "cpp", label: "C++" }, { id: "x", label: "1C" }]);
+  assert.deepEqual(g.map((x) => x.letter), ["#", "C", "P"]);
+  assert.deepEqual(g[1].langs.map((l) => l.id), ["c", "cpp"]);
 });
 
 console.log(`${passed} passed, ${failed} failed`);
