@@ -537,6 +537,9 @@ export class TerminalPanel {
       scrollback: 10_000,
       allowProposedApi: true,
       theme,
+      // Like VS Code: shells color text for dark backgrounds (PSReadLine's yellow commands),
+      // so raise the contrast of colors that are hard to read on this theme's background.
+      minimumContrastRatio: 4.5,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -744,19 +747,27 @@ export class TerminalPanel {
     );
   }
 
+  /** Current height of the panel in pixels. */
+  get height() {
+    return this.el.getBoundingClientRect().height;
+  }
+
+  /** Resize the panel (sash drag, or the corner where it meets a side bar's sash). */
+  setHeight(px: number) {
+    const area = document.getElementById("editor-area")!.getBoundingClientRect().height;
+    this.maximized = false;
+    settings.panelHeight = Math.round(Math.max(80, Math.min(area - 120, px)));
+    this.applyVisibility();
+  }
+
   private initSash() {
     this.sash.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       const startY = e.clientY;
-      const startH = this.el.getBoundingClientRect().height;
+      const startH = this.height;
       this.sash.setPointerCapture(e.pointerId);
       this.sash.classList.add("active");
-      const area = document.getElementById("editor-area")!.getBoundingClientRect().height;
-      const move = (ev: PointerEvent) => {
-        this.maximized = false;
-        settings.panelHeight = Math.round(Math.max(80, Math.min(area - 120, startH - (ev.clientY - startY))));
-        this.applyVisibility();
-      };
+      const move = (ev: PointerEvent) => this.setHeight(startH - (ev.clientY - startY));
       const up = () => {
         this.sash.classList.remove("active");
         this.sash.removeEventListener("pointermove", move);

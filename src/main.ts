@@ -31,6 +31,7 @@ import { type SymbolKind } from "./symbols";
 import { clangdDetails, clangdState, installClangd, onClangdStatus, registerClangdProviders, startClangd } from "./clangd";
 import { goToWorkspaceSymbol, indexWorkspace, initIndexing, onIndexStatus, registerNavigation } from "./navigation";
 import { h, icon, makeSash } from "./ui/dom";
+import { installSashCorner } from "./ui/sash-corner";
 import { createMenuBar, type MenuItem } from "./ui/menu";
 import { fuzzyScore, showFolderPicker, showInputBox, showQuickPick, type PickItem } from "./ui/quickpick";
 import { parseSshInput } from "./ssh-command";
@@ -1671,6 +1672,18 @@ async function main() {
     $("outline").style.width = `${w}px`;
     saveSettings();
   }, true);
+  // Where a side bar's sash meets the panel's: drag both at once.
+  const panelSize = { getHeight: () => terminal.height, setHeight: (px: number) => terminal.setHeight(px), done: () => saveSettings() };
+  installSashCorner({
+    vSash: $("sidebar-sash"), hSash: $("panel-sash"), side: "left", ...panelSize,
+    getWidth: () => settings.sidebarWidth,
+    setWidth: (w) => ((settings.sidebarWidth = w), ($("sidebar").style.width = `${w}px`)),
+  });
+  installSashCorner({
+    vSash: $("outline-sash"), hSash: $("panel-sash"), side: "right", ...panelSize,
+    getWidth: () => settings.outlineWidth,
+    setWidth: (w) => ((settings.outlineWidth = w), ($("outline").style.width = `${w}px`)),
+  });
   if (settings.sidebarView.startsWith("ext:")) wantedView = settings.sidebarView;
   showView(settings.sidebarView);
   setSidebarVisible(settings.sidebarVisible);

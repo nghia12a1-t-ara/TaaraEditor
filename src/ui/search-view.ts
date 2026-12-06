@@ -112,16 +112,25 @@ export class SearchView {
       h(
         "div",
         { class: "search-form" },
-        this.toggleReplaceBtn,
         h(
           "div",
           { class: "search-fields" },
+          // Like VS Code, the Replace toggle spans the Search box (and the Replace box when shown).
           h(
             "div",
-            { class: "search-row" },
-            h("div", { class: "input-wrap" }, this.query, toggle("caseSensitive", "caseSensitive", "Match Case"), toggle("wholeWord", "wholeWord", "Match Whole Word"), toggle("isRegex", "regex", "Use Regular Expression")),
+            { class: "search-main" },
+            this.toggleReplaceBtn,
+            h(
+              "div",
+              { class: "search-inputs" },
+              h(
+                "div",
+                { class: "search-row" },
+                h("div", { class: "input-wrap" }, this.query, toggle("caseSensitive", "caseSensitive", "Match Case"), toggle("wholeWord", "wholeWord", "Match Whole Word"), toggle("isRegex", "regex", "Use Regular Expression")),
+              ),
+              this.replaceRow,
+            ),
           ),
-          this.replaceRow,
           h(
             "div",
             { class: "search-more" },
