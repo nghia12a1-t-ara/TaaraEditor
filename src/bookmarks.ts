@@ -1,6 +1,7 @@
-// Bookmarks like Notepad++: Ctrl+F2 toggles, F2 / Shift+F2 go to the next / previous one in
-// the file, and the bookmarked lines can be copied, cut, removed, inverted or set from a
-// search ("Bookmark Lines Containing..."). Kept per file in the settings, so they survive restarts.
+// Bookmarks like Notepad++: Ctrl+F2 or a click on a line number toggles, F2 / Shift+F2 go to
+// the next / previous one in the file, and the bookmarked lines can be copied, cut, removed,
+// inverted or set from a search ("Bookmark Lines Containing..."). Kept per file in the settings,
+// so they survive restarts; the Bookmarks view (ui/bookmarks-view.ts) lists them for all files.
 import { monaco } from "./monaco-setup";
 import { editors, type Doc } from "./editor-manager";
 import { saveSettings, settings } from "./settings";
@@ -44,7 +45,9 @@ function setLines(doc: Doc, lines: number[]) {
 /** Store the current lines (they move with edits) in the settings. */
 function persist(doc: Doc) {
   const key = storeKey(doc);
-  if (!key || doc.model.isDisposed()) return;
+  // Not restored yet (a "docs" listener such as the session save can run before ours):
+  // storing its empty list now would delete the stored bookmarks of a file being opened.
+  if (!key || doc.model.isDisposed() || !ids.has(doc.model)) return;
   const lines = bookmarkedLines(doc.model);
   if (lines.length) settings.bookmarks[key] = { path: doc.path!, lines };
   else delete settings.bookmarks[key];
@@ -59,6 +62,15 @@ const target = () => {
   const doc = editors.active;
   return doc ? { doc, editor: editors.editor } : null;
 };
+
+/** Toggle one line of the model shown in `editor` (a click on its line number). */
+export function toggleBookmarkAt(editor: monaco.editor.ICodeEditor, line: number) {
+  const doc = editors.docs.find((d) => d.model === editor.getModel());
+  if (!doc) return;
+  const current = new Set(bookmarkedLines(doc.model));
+  if (!current.delete(line)) current.add(line);
+  setLines(doc, [...current]);
+}
 
 export function toggleBookmark() {
   const t = target();
@@ -183,6 +195,65 @@ export async function listBookmarks() {
   goTo(editors.editor, picked.line);
 }
 
+export interface BookmarkFile {
+  /** Settings key (lower-cased path), or `untitled:<title>` for an unsaved new file. */
+  key: string;
+  path: string | null;
+  title: string;
+  /** Open file: its document (lines follow edits, text is known). */
+  doc: Doc | null;
+  lines: { line: number; text: string | null }[];
+}
+
+/** Bookmarks of every file: the open ones (live) and the stored ones of closed files. */
+export function allBookmarks(): BookmarkFile[] {
+  const out: BookmarkFile[] = [];
+  const seen = new Set<string>();
+  for (const doc of editors.docs) {
+    const key = storeKey(doc) ?? `untitled:${doc.title}`;
+    seen.add(key);
+    const lines = bookmarkedLines(doc.model);
+    if (lines.length) out.push({ key, path: doc.path, title: doc.title, doc, lines: lines.map((line) => ({ line, text: doc.model.getLineContent(line) })) });
+  }
+  for (const [key, b] of Object.entries(settings.bookmarks)) {
+    if (seen.has(key) || !b.lines.length) continue;
+    out.push({ key, path: b.path, title: b.path.split(/[\\/]/).pop() ?? b.path, doc: null, lines: b.lines.map((line) => ({ line, text: null })) });
+  }
+  return out;
+}
+
+/** Remove one bookmark (`line`) or all bookmarks of a file. */
+export function removeBookmarks(f: BookmarkFile, line?: number) {
+  const doc = f.doc && editors.docs.includes(f.doc) ? f.doc : null;
+  if (doc) return setLines(doc, line === undefined ? [] : bookmarkedLines(doc.model).filter((l) => l !== line));
+  const stored = settings.bookmarks[f.key];
+  if (!stored) return;
+  stored.lines = line === undefined ? [] : stored.lines.filter((l) => l !== line);
+  if (!stored.lines.length) delete settings.bookmarks[f.key];
+  saveSettings();
+  listeners.forEach((l) => l());
+}
+
+/** Remove the bookmarks of every file, open or not. */
+export function clearAllBookmarks() {
+  for (const doc of editors.docs) if (bookmarkedLines(doc.model).length) setLines(doc, []);
+  for (const key of Object.keys(settings.bookmarks)) delete settings.bookmarks[key];
+  saveSettings();
+  listeners.forEach((l) => l());
+}
+
+/** Open the file of a bookmark (if needed) and put the cursor on its line. */
+export async function goToBookmark(f: BookmarkFile, line: number) {
+  const doc = f.doc && editors.docs.includes(f.doc) ? f.doc : null;
+  if (doc) {
+    editors.activate(doc);
+    goTo(editors.editor, line);
+  } else if (f.path) {
+    // Opening restores the stored bookmarks (initBookmarks).
+    await editors.open(f.path, { line, column: 1 });
+  }
+}
+
 export function hasBookmarks() {
   const doc = editors.active;
   return !!doc && bookmarkedLines(doc.model).length > 0;
@@ -205,6 +276,26 @@ export function initBookmarks() {
   };
   editors.on("docs", restore);
   restore();
+  // A click on a line number toggles a bookmark. On mouse up, so dragging over the line
+  // numbers still selects lines.
+  editors.onEachEditor((ed) => {
+    let down: number | null = null;
+    ed.onMouseDown((e) => {
+      down = null;
+      const ev = e.event;
+      if (!settings.editor.bookmarkOnLineNumberClick || e.target.type !== monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS || !e.target.position) return;
+      if (!ev.leftButton || ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey || ev.detail > 1) return;
+      down = e.target.position.lineNumber;
+    });
+    ed.onMouseUp((e) => {
+      const line = down;
+      down = null;
+      if (line === null || e.target.type !== monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS || e.target.position?.lineNumber !== line) return;
+      toggleBookmarkAt(ed, line);
+      // The click also selected the whole line: leave just the cursor there.
+      ed.setPosition({ lineNumber: line, column: 1 });
+    });
+  });
   // Lines move with edits: store where they are now when a file is saved.
   editors.onSaved((path) => {
     const doc = editors.findByPath(path);

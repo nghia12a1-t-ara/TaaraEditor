@@ -12,6 +12,7 @@ mod copilot;
 mod remote;
 mod remote_host;
 mod search;
+mod serial;
 mod secrets;
 mod settings;
 mod symbols;
@@ -37,7 +38,7 @@ fn get_startup_paths() -> Vec<String> {
     paths_from_args(std::env::args().skip(1), None)
 }
 
-/// Stop clangd, terminals and debug servers (before the updater replaces the
+/// Stop clangd, terminals, debug servers and serial ports (before the updater replaces the
 /// executable, so no child process keeps files of the install folder busy).
 #[tauri::command]
 fn stop_child_processes(app: tauri::AppHandle) {
@@ -45,6 +46,7 @@ fn stop_child_processes(app: tauri::AppHandle) {
     lsp::stop_all(&app.state::<std::sync::Arc<lsp::LspState>>());
     pty::kill_all(&app.state::<std::sync::Arc<pty::PtyState>>());
     debug::kill_all(&app.state::<std::sync::Arc<debug::ProcState>>());
+    serial::close_all(&app.state::<std::sync::Arc<serial::SerialState>>());
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -70,6 +72,7 @@ pub fn run() {
         .manage(std::sync::Arc::new(index::IndexState::default()))
         .manage(std::sync::Arc::new(lsp::LspState::default()))
         .manage(std::sync::Arc::new(pty::PtyState::default()))
+        .manage(std::sync::Arc::new(serial::SerialState::default()))
         .manage(std::sync::Arc::new(remote::RemoteState::default()))
         .manage(std::sync::Arc::new(debug::ProcState::default()))
         .manage(std::sync::Arc::new(webview::WebviewState::default()))
@@ -141,6 +144,11 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            serial::serial_ports,
+            serial::serial_open,
+            serial::serial_write,
+            serial::serial_set_signals,
+            serial::serial_close,
             backup::backup_write,
             backup::backup_delete,
             backup::backup_list,

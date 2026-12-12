@@ -35,6 +35,8 @@ export interface EditorPrefs {
   formatOnPaste: boolean;
   /** Apply .editorconfig files (indentation, line endings, whitespace on save). */
   editorConfig: boolean;
+  /** A click on a line number toggles a bookmark (like Notepad++'s bookmark margin). */
+  bookmarkOnLineNumberClick: boolean;
 }
 
 /** File handling preferences (Settings UI → Files). */
@@ -51,6 +53,27 @@ export interface FilePrefs {
 
 /** A recorded macro step (macro.ts). */
 export type MacroStep = { k: "type"; text: string } | { k: "paste"; text: string } | { k: "cmd"; id: string; args?: unknown } | { k: "taara"; id: string };
+
+/** Serial Monitor (ui/serial-monitor.ts): the last port and its settings. */
+export interface SerialSettings {
+  port: string;
+  baudRate: number;
+  dataBits: number;
+  parity: "none" | "even" | "odd";
+  stopBits: number;
+  flow: "none" | "hardware" | "software";
+  /** DTR / RTS levels when the port opens (asserted, like PuTTY; some USB CDC firmware waits for DTR). */
+  dtr: boolean;
+  rts: boolean;
+  lineEnding: "none" | "lf" | "cr" | "crlf";
+  timestamps: boolean;
+  /** Show received bytes as a hex dump. */
+  hex: boolean;
+  /** The input line takes hex bytes. */
+  hexSend: boolean;
+  /** Show what was sent in the output. */
+  echo: boolean;
+}
 
 export interface Settings {
   theme: string;
@@ -78,6 +101,7 @@ export interface Settings {
   panelVisible: boolean;
   panelHeight: number;
   terminal: { defaultShell: string };
+  serial: SerialSettings;
   /** Breakpoints by lower-cased file path. */
   breakpoints: Record<string, { path: string; lines: number[] }>;
   /** Debug watch expressions. */
@@ -152,6 +176,7 @@ const defaults: Settings = {
   panelVisible: false,
   panelHeight: 260,
   terminal: { defaultShell: "" },
+  serial: { port: "", baudRate: 115200, dataBits: 8, parity: "none", stopBits: 1, flow: "none", dtr: true, rts: true, lineEnding: "crlf", timestamps: false, hex: false, hexSend: false, echo: true },
   breakpoints: {},
   watch: [],
   editor: {
@@ -171,6 +196,7 @@ const defaults: Settings = {
     formatOnSave: false,
     formatOnPaste: false,
     editorConfig: true,
+    bookmarkOnLineNumberClick: true,
   },
   files: { autoSave: "off", autoSaveDelay: 1000, trimTrailingWhitespace: false, insertFinalNewline: false, trimFinalNewlines: false, eol: "auto" },
   keybindings: {},
@@ -202,6 +228,7 @@ export async function loadSettings(): Promise<void> {
       settings.search = { ...defaults.search, ...(stored.search ?? {}) };
       settings.clangd = { ...defaults.clangd, ...(stored.clangd ?? {}) };
       settings.terminal = { ...defaults.terminal, ...(stored.terminal ?? {}) };
+      settings.serial = { ...defaults.serial, ...(stored.serial ?? {}) };
       settings.update = { ...defaults.update, ...(stored.update ?? {}) };
       settings.remote = { ...defaults.remote, ...(stored.remote ?? {}) };
       settings.extConfig = { ...(stored.extConfig ?? {}) };

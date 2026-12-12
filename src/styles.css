@@ -1461,6 +1461,8 @@ kbd {
 }
 
 .panel-title {
+  flex: none;
+  white-space: nowrap;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -3036,4 +3038,177 @@ kbd {
 .status-item.macro-recording {
   color: #fff;
   background: #c72e2e;
+}
+
+/* ---------------------------------------------------------------- serial monitor */
+
+.serial-actions {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  align-items: center;
+  gap: 4px;
+}
+
+.serial-actions .panel-tabs {
+  flex: 0 1 auto;
+  min-width: 40px;
+  scrollbar-width: none;
+  margin-right: auto;
+}
+
+.serial-port {
+  height: 22px;
+  width: auto;
+  flex: 0 1 240px;
+  min-width: 80px;
+  font-size: 12px;
+}
+
+.serial-baud {
+  height: 22px;
+  width: 84px;
+  flex: none;
+  font-size: 12px;
+}
+
+.serial-connect,
+.serial-actions .icon-button {
+  flex: none;
+}
+
+.serial-connect {
+  padding: 2px 12px;
+  font-size: 12px;
+  min-width: 72px;
+}
+
+.serial-connect:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.serial-toggle .txt-icon {
+  font-size: 11px;
+}
+
+.serial-toggle.active {
+  background: color-mix(in srgb, var(--focus) 30%, transparent);
+  opacity: 1;
+}
+
+.serial-view {
+  display: flex;
+  flex-direction: column;
+}
+
+.serial-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.serial-empty {
+  padding: 12px 20px;
+  line-height: 1.5;
+}
+
+.serial-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 12px 6px 20px;
+  flex: none;
+}
+
+.serial-input {
+  flex: 1;
+  font-family: var(--editor-font, Consolas, monospace);
+}
+
+.serial-ending {
+  width: auto;
+  height: 24px;
+  font-size: 12px;
+}
+
+.serial-input-row .button {
+  padding: 3px 14px;
+}
+
+.serial-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+  flex: none;
+}
+
+.serial-dot.connected {
+  background: #4ec969;
+}
+
+.serial-dot.waiting,
+.serial-dot.connecting {
+  background: #e2b93d;
+}
+
+.status-item.serial-status.warning {
+  background: rgba(255, 190, 0, 0.28);
+}
+
+/* ---------------------------------------------------------------- bookmarks view */
+
+.bookmarks-view {
+  display: flex;
+  flex-direction: column;
+}
+
+.bookmarks-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.bookmark-line {
+  padding-left: 30px;
+  gap: 6px;
+}
+
+.bookmark-mark {
+  flex: none;
+  width: 7px;
+  height: 10px;
+  background: #3794ff;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
+}
+
+.bookmark-num {
+  flex: none;
+  min-width: 3ch;
+  text-align: right;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bookmark-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font-family: var(--editor-font, Consolas, monospace);
+  font-size: 12px;
+}
+
+/* A click on a line number toggles a bookmark: show it can be clicked. */
+.monaco-editor .margin-view-overlays .line-numbers {
+  cursor: pointer;
+}
+
+/* The file name wins over its folder when the view is narrow. */
+.bookmark-file .tree-label {
+  flex: none;
+  max-width: 70%;
 }

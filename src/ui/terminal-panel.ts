@@ -14,6 +14,9 @@ import { saveSettings, settings } from "../settings";
 import { onThemeScopes, themeColors } from "../themes";
 import { h, icon } from "./dom";
 import { showMenu } from "./menu";
+import type { SerialMonitor } from "./serial-monitor";
+
+export type PanelView = "terminal" | "problems" | "debug" | "output" | "serial";
 
 export interface ShellInfo {
   name: string;
@@ -62,7 +65,34 @@ const ANSI_KEYS = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan",
 /** file.c:12:5, Core/Src/main.c(12), C:\path\x.h:7 ... in terminal output */
 const FILE_LINK = /((?:[A-Za-z]:)?[\w.\-\\/]*[\w\-]\.(?:cpp|cxx|cc|c|hpp|hh|h|asm|s|S|ld|mk|py|rs|ts|json|js|txt|cmake|ino))(?![\w])(?:[:(](\d+)(?:[:,](\d+))?\)?)?/g;
 
-function terminalTheme(): ITheme {
+/** Make `file.c:12:5` style paths in a terminal's output clickable (Ctrl+Click opens them). */
+export function linkFilePaths(term: Terminal, cwd: () => string | null | undefined) {
+  term.registerLinkProvider({
+    provideLinks: (y, callback) => {
+      const line = term.buffer.active.getLine(y - 1)?.translateToString(true) ?? "";
+      const links = [];
+      for (const m of line.matchAll(FILE_LINK)) {
+        const start = m.index! + 1;
+        const [text, file, ln, col] = m;
+        links.push({
+          text,
+          range: { start: { x: start, y }, end: { x: start + text.length - 1, y } },
+          decorations: { underline: true, pointerCursor: true },
+          activate: async (ev: MouseEvent) => {
+            if (!ev.ctrlKey && !ev.metaKey) return; // like VS Code: Ctrl+Click
+            const base = cwd();
+            const path = /^[A-Za-z]:|^[\\/]/.test(file) ? file : base ? resolvePath(base, file) : file;
+            const exists = await api.readTextFile(path).then(() => true, () => false);
+            if (exists) editors.open(path, { line: ln ? Number(ln) : undefined, column: col ? Number(col) : undefined });
+          },
+        });
+      }
+      callback(links);
+    },
+  });
+}
+
+export function terminalTheme(): ITheme {
   const c = themeColors();
   const css = getComputedStyle(document.documentElement);
   const dark = document.documentElement.dataset.theme !== "light";
@@ -112,7 +142,9 @@ export class TerminalPanel {
   private debugHistoryPos = 0;
   onDebugCommand: (cmd: string) => void = () => {};
   private terminalActions: HTMLElement;
-  private view: "terminal" | "problems" | "debug" | "output" = "terminal";
+  private view: PanelView = "terminal";
+  private serialTitle = h("span", { class: "panel-title", text: "SERIAL MONITOR" });
+  private serial: SerialMonitor | null = null;
   private maximized = false;
 
   constructor(private el: HTMLElement, private sash: HTMLElement) {
@@ -252,6 +284,12 @@ export class TerminalPanel {
     this.terminalTitle.classList.toggle("active", term);
     this.problemsTitle.classList.toggle("active", this.view === "problems");
     this.debugTitle.classList.toggle("active", this.view === "debug");
+    this.serialTitle.classList.toggle("active", this.view === "serial");
+    if (this.serial) {
+      this.serial.el.style.display = this.view === "serial" ? "" : "none";
+      this.serial.actions.style.display = this.view === "serial" ? "" : "none";
+      this.serial.setVisible(v && this.view === "serial");
+    }
   }
 
   /** Show the panel; create a terminal if there is none. */
@@ -263,6 +301,24 @@ export class TerminalPanel {
     if (!this.sessions.length) await this.create();
     this.fitActive();
     if (focus) this.active?.term.focus();
+  }
+
+  /** The Serial Monitor tab (created in main.ts). */
+  attachSerial(m: SerialMonitor) {
+    this.serial = m;
+    this.serialTitle.addEventListener("click", () => this.showView("serial"));
+    this.outputTitle.after(this.serialTitle);
+    this.outputActions.after(m.actions);
+    this.outputEl.after(m.el);
+    this.applyVisibility();
+  }
+
+  get serialMonitor() {
+    return this.serial;
+  }
+
+  get currentView() {
+    return settings.panelVisible ? this.view : null;
   }
 
   hide() {
@@ -361,7 +417,7 @@ export class TerminalPanel {
     this.debugOut.replaceChildren();
   }
 
-  showView(view: "terminal" | "problems" | "debug" | "output") {
+  showView(view: PanelView) {
     this.view = view;
     if (!settings.panelVisible) {
       settings.panelVisible = true;
@@ -373,6 +429,7 @@ export class TerminalPanel {
     if (view === "problems") this.problemsEl.focus();
     else if (view === "debug") this.debugInput.focus();
     else if (view === "output") this.renderOutput();
+    else if (view === "serial") this.serial?.focus();
     else this.active?.term.focus();
   }
 
@@ -645,30 +702,8 @@ export class TerminalPanel {
     return true;
   }
 
-  /** Make `file.c:12:5` style paths in the output clickable. */
   private registerFileLinks(s: Session) {
-    s.term.registerLinkProvider({
-      provideLinks: (y, callback) => {
-        const line = s.term.buffer.active.getLine(y - 1)?.translateToString(true) ?? "";
-        const links = [];
-        for (const m of line.matchAll(FILE_LINK)) {
-          const start = m.index! + 1;
-          const [text, file, ln, col] = m;
-          links.push({
-            text,
-            range: { start: { x: start, y }, end: { x: start + text.length - 1, y } },
-            decorations: { underline: true, pointerCursor: true },
-            activate: async (ev: MouseEvent) => {
-              if (!ev.ctrlKey && !ev.metaKey) return; // like VS Code: Ctrl+Click
-              const path = /^[A-Za-z]:|^[\\/]/.test(file) ? file : s.cwd ? resolvePath(s.cwd, file) : file;
-              const exists = await api.readTextFile(path).then(() => true, () => false);
-              if (exists) editors.open(path, { line: ln ? Number(ln) : undefined, column: col ? Number(col) : undefined });
-            },
-          });
-        }
-        callback(links);
-      },
-    });
+    linkFilePaths(s.term, () => s.cwd);
   }
 
   private activate(s: Session) {

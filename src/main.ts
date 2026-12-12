@@ -41,6 +41,7 @@ import { connect, connections, disconnect, isRemote, listHosts, onRemoteChange, 
 import { Explorer } from "./ui/explorer";
 import { SearchView } from "./ui/search-view";
 import { ExtensionsView } from "./ui/extensions-view";
+import { BookmarksView } from "./ui/bookmarks-view";
 import { Outline } from "./ui/outline";
 import { StatusBar } from "./ui/statusbar";
 import { TerminalPanel } from "./ui/terminal-panel";
@@ -49,6 +50,7 @@ import * as dbg from "./debug";
 import { ScmView, closeDiff } from "./ui/scm-view";
 import * as git from "./git";
 import { refreshGit } from "./git";
+import { SerialMonitor } from "./ui/serial-monitor";
 import { buildAndFlash, configureTasks, describeConfig, onBuildStatus, runTask, taskConfig } from "./build-tasks";
 import { installEolMarkers } from "./eol-markers";
 import { checkForUpdates, initUpdater, onUpdateState, promptInstall, type UpdateState } from "./updater";
@@ -109,6 +111,7 @@ const explorer = new Explorer({
   },
 });
 const searchView = new SearchView();
+const bookmarksView = new BookmarksView();
 const extensionsView = new ExtensionsView({ reload: () => reloadWindow(), codeChanged: () => restartExtensionHost(), pickTheme: () => pickTheme(), pickIconTheme: () => pickIconTheme() });
 const debugActions = {
   start: () => startDebug(),
@@ -124,6 +127,7 @@ const views: Record<string, { title: string; icon: Parameters<typeof icon>[0]; e
   scm: { title: "Source Control", icon: "sourceControl", el: scmView.el, key: "Ctrl+Shift+G" },
   debug: { title: "Run and Debug", icon: "bug", el: debugView.el, key: "Ctrl+Shift+D" },
   extensions: { title: "Extensions", icon: "extensions", el: extensionsView.el, key: "Ctrl+Shift+X" },
+  bookmarks: { title: "Bookmarks", icon: "bookmark", el: bookmarksView.el, key: "Ctrl+Shift+F2" },
 };
 
 // ------------------------------------------------------------------ debugging
@@ -187,6 +191,7 @@ function showView(name: string, toggle = false) {
   for (const c of host.children) (c as HTMLElement).style.display = c === el ? "" : "none";
   document.querySelectorAll(".activity").forEach((a) => a.classList.toggle("active", (a as HTMLElement).dataset.view === settings.sidebarView));
   if (settings.sidebarView === "extensions") extensionsView.render();
+  if (settings.sidebarView === "bookmarks") bookmarksView.render();
   notifyExtView();
   saveSettings();
 }
@@ -197,6 +202,7 @@ function setSidebarVisible(v: boolean) {
   $("sidebar-sash").style.display = v ? "" : "none";
   document.querySelectorAll(".activity").forEach((a) => a.classList.toggle("active", v && (a as HTMLElement).dataset.view === settings.sidebarView));
   notifyExtView();
+  syncToolbar(); // the Bookmarks toolbar button shows whether its view is open
   saveSettings();
 }
 
@@ -232,6 +238,7 @@ function removeSidebarView(id: string) {
 
 let outline: Outline;
 let terminal: TerminalPanel;
+let serialMonitor: SerialMonitor;
 let terminalShells: { name: string; path: string; args: string[] }[] = [];
 function setOutlineVisible(v: boolean) {
   settings.outlineVisible = v;
@@ -266,6 +273,13 @@ function buildToolbar() {
     toolbarButtons.push({ el, isEnabled: () => !!settings.session.folder });
     return el;
   };
+  // Sidebar view toggles drawn with the theme's icons.
+  const viewButton = (id: string, title: string, name: Parameters<typeof icon>[0], isOn: () => boolean) => {
+    const el = h("button", { class: "tool-button tool-svg", title: `${title}${keyOf(id) ? ` (${keyOf(id)})` : ""}`, onclick: () => exec(id) }, icon(name));
+    el.addEventListener("mousedown", (e) => e.preventDefault());
+    toolbarButtons.push({ el, isOn });
+    return el;
+  };
   $("menubar").append(
     sep(),
     h(
@@ -283,6 +297,7 @@ function buildToolbar() {
       button("view.wordWrap", "Word Wrap", wordWrapIcon, { isOn: () => settings.wordWrap }),
       button("view.whitespace", "Show All Characters", showAllIcon, { isOn: () => settings.renderWhitespace }),
       button("view.outline", "Function List", functionListIcon, { isOn: () => settings.outlineVisible }),
+      viewButton("view.bookmarks", "Bookmarks", "bookmark", () => settings.sidebarVisible && settings.sidebarView === "bookmarks"),
     ),
     sep(),
     h(
@@ -1046,6 +1061,17 @@ function registerCommands() {
     message(c ? describeConfig(c) : "Open a project folder first.", { title: "Build configuration", kind: "info" });
   });
   command("view.problems", "View: Show Problems", "Ctrl+Shift+M", () => terminal.showView("problems"));
+  // Serial Monitor (UART), a tab of the bottom panel.
+  command("serial.show", "Serial Monitor: Show", "Ctrl+Alt+M", () => {
+    if (terminal.currentView === "serial" && $("panel").contains(document.activeElement)) terminal.hide();
+    else terminal.showView("serial");
+  });
+  command("serial.connect", "Serial Monitor: Connect", undefined, () => {
+    terminal.showView("serial");
+    void serialMonitor.connect();
+  });
+  command("serial.disconnect", "Serial Monitor: Disconnect", undefined, () => void serialMonitor.disconnect());
+  command("serial.clear", "Serial Monitor: Clear Output", undefined, () => serialMonitor.clear());
   command("clangd.menu", "C/C++: clangd Options...", undefined, clangdMenu);
   command("clangd.restart", "C/C++: Restart clangd", undefined, () => startClangd());
   command("edit.formatDocument", "Edit: Format Document", "Shift+Alt+F", () => editorAction("editor.action.formatDocument"));
@@ -1056,6 +1082,7 @@ function registerCommands() {
   command("go.nextTab", "View: Next Editor", "Ctrl+Tab", () => editors.cycle(1));
   command("go.prevTab", "View: Previous Editor", "Ctrl+Shift+Tab", () => editors.cycle(-1));
   command("view.explorer", "View: Show Explorer", "Ctrl+Shift+E", () => showView("explorer"));
+  command("view.bookmarks", "View: Show Bookmarks", "Ctrl+Shift+F2", () => showView("bookmarks", true));
   command("view.search", "View: Show Search", "Ctrl+Shift+F", () => exec("edit.findInFiles"));
   command("view.extensions", "View: Show Extensions", "Ctrl+Shift+X", () => {
     showView("extensions");
@@ -1276,6 +1303,7 @@ function buildMenuBar() {
             item("bookmark.next", "Next Bookmark", { disabled: !bookmarks.hasBookmarks() }),
             item("bookmark.prev", "Previous Bookmark", { disabled: !bookmarks.hasBookmarks() }),
             item("bookmark.list", "Go to Bookmark..."),
+            item("view.bookmarks", "Show Bookmarks View"),
             item("bookmark.clear", "Clear All Bookmarks", { disabled: !bookmarks.hasBookmarks() }),
             "-",
             item("bookmark.matching", "Bookmark Lines Containing..."),
@@ -1315,8 +1343,10 @@ function buildMenuBar() {
         item("view.explorer", "Explorer"),
         item("view.search", "Search"),
         item("view.extensions", "Extensions"),
+        item("view.bookmarks", "Bookmarks"),
         item("view.outline", "Function List", { checked: settings.outlineVisible }),
         item("view.toggleSidebar", "Sidebar", { checked: settings.sidebarVisible }),
+        item("serial.show", "Serial Monitor"),
         "-",
         item("view.wordWrap", "Word Wrap", { checked: settings.wordWrap }),
         item("view.whitespace", "Show All Characters", { checked: settings.renderWhitespace }),
@@ -1399,6 +1429,8 @@ function buildMenuBar() {
         "-",
         item("view.terminal", "Toggle Terminal", { checked: settings.panelVisible }),
         item("terminal.kill", "Kill Active Terminal"),
+        "-",
+        item("serial.show", "Serial Monitor"),
       ],
     },
     {
@@ -1434,7 +1466,7 @@ function buildMenuBar() {
 /** App commands that still work while the terminal has focus. */
 const TERMINAL_PASSTHROUGH = new Set([
   "view.terminal", "terminal.new", "file.quickOpen", "view.commandPalette", "edit.findInFiles", "view.explorer",
-  "build.build", "build.rebuild", "build.flash", "build.buildFlash", "view.problems",
+  "build.build", "build.rebuild", "build.flash", "build.buildFlash", "view.problems", "serial.show",
   "view.scm", "debug.start", "debug.stop", "debug.restart", "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "view.debug", "view.debugConsole",
   "view.search", "view.extensions", "view.toggleSidebar", "go.nextTab", "go.prevTab", "go.workspaceSymbol",
   ...Array.from({ length: 9 }, (_, i) => `go.tab${i + 1}`),
@@ -1663,6 +1695,9 @@ async function main() {
   createDebugToolbar($("editor-area"), debugActions);
   terminal = new TerminalPanel($("panel"), $("panel-sash"));
   terminal.onDebugCommand = (cmd) => dbg.consoleCommand(cmd);
+  serialMonitor = new SerialMonitor();
+  serialMonitor.onStatus = (text, title) => statusBar.setSerialStatus(text, title, () => terminal.showView("serial"));
+  terminal.attachSerial(serialMonitor);
   initCopilot({ statusBar, terminal });
   initExtensionHost({
     statusBar,

@@ -83,6 +83,7 @@ export class StatusBar {
   }
 
   private build: { text: string; title: string; cls: string; onClick?: () => void } = { text: "", title: "", cls: "" };
+  private serial: { text: string; title: string; onClick?: () => void } = { text: "", title: "" };
 
   private remote: { text: string; title: string; cls: string; onClick?: () => void } = { text: "", title: "", cls: "" };
   private remoteClick: () => void = () => {};
@@ -122,6 +123,12 @@ export class StatusBar {
   /** "REC" while a macro is being recorded; null hides it. */
   setMacroRecording(state: { onClick?: () => void } | null) {
     this.macro = state;
+    this.render();
+  }
+
+  /** Serial Monitor ports ("⇌ COM5 · 115200"); "" hides the item. */
+  setSerialStatus(text: string, title: string, onClick?: () => void) {
+    this.serial = { text, title, onClick };
     this.render();
   }
 
@@ -168,6 +175,7 @@ export class StatusBar {
       ...(this.clangd.text ? [Object.assign(this.item(this.clangd.text, this.clangd.title, this.clangd.onClick), { className: `status-item clickable ${this.clangd.cls}` })] : []),
       this.problems(),
       ...(this.build.text ? [Object.assign(this.item(this.build.text, this.build.title, this.build.onClick), { className: `status-item clickable ${this.build.cls}` })] : []),
+      ...(this.serial.text ? [Object.assign(this.item(this.serial.text, this.serial.title, this.serial.onClick), { className: `status-item clickable serial-status${this.serial.text.includes("⚠") ? " warning" : ""}` })] : []),
       ...this.extElements(1),
       ...[...this.messages.values()].slice(-1).map((m) => this.item(renderCodicons(m), m)),
       ...(this.update.text ? [Object.assign(this.item(this.update.text, this.update.title, this.update.onClick), { className: `status-item${this.update.onClick ? " clickable" : ""} ${this.update.cls}` })] : []),

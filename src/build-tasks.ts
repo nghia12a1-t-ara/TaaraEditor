@@ -121,10 +121,13 @@ export async function runTask(kind: TaskKind, terminal: TerminalPanel): Promise<
   if (kind !== "flash") clearBuildProblems();
   const started = performance.now();
   let result: TaskResult;
+  // A UART bootloader flash needs the COM port the Serial Monitor may hold.
+  const reopen = kind === "flash" ? await terminal.serialMonitor?.releaseFor(cmd) : undefined;
   try {
     result = await terminal.runTask(LABEL[kind], cmd, cfg.cwd);
   } finally {
     running = null;
+    void reopen?.();
   }
   const secs = ((performance.now() - started) / 1000).toFixed(1);
 

@@ -22,7 +22,7 @@ Help → Welcome Tour.
 |------|--------------|
 | Editing | Monaco: multi-cursor, find/replace with regex, folding, bracket colorization, minimap, sticky scroll, word-based completion |
 | Line / case / blank operations | Edit menu, like Notepad++: duplicate / delete / move / join lines; sort ascending, descending, ignoring case or as numbers; reverse; remove duplicate, consecutive duplicate, empty or blank lines; UPPERCASE (Ctrl+Shift+U), lowercase (Ctrl+U), Title Case, iNVERT cASE, camelCase, PascalCase, snake_case, kebab-case; trim leading / trailing whitespace, EOL to space, TAB to space, space to TAB. They apply to the selected lines, or to the whole file |
-| Bookmarks | Ctrl+F2 toggles, F2 / Shift+F2 jump to the next / previous one, Go to Bookmark lists them in all open files. Bookmark Lines Containing… (text or `/regex/`), Inverse, Copy / Cut / Remove Bookmarked Lines, Remove Unmarked Lines. Saved per file |
+| Bookmarks | **Click a line number** or press Ctrl+F2 to toggle (dragging over the line numbers still selects lines; can be turned off in Settings), F2 / Shift+F2 jump to the next / previous one, Go to Bookmark lists them in all open files. Bookmark Lines Containing… (text or `/regex/`), Inverse, Copy / Cut / Remove Bookmarked Lines, Remove Unmarked Lines. Saved per file. **Bookmarks view** (activity bar, toolbar button or Ctrl+Shift+F2): the bookmarks of every file, open or closed, grouped by file with the line text; click to jump there, × to remove |
 | Style Token | Like Notepad++: right click (or Edit → Style Token) → Style all occurrences of token / Style one token / Clear style, with five colors. Uses the selection, or the word at the cursor (whole word, case sensitive). Jump to Next / Previous Styled Text, Copy Styled Text. Shown in the scrollbar and minimap; not saved |
 | Macros | Like Notepad++ (Macro menu): **Start / Stop Recording** (Ctrl+Shift+R, **● REC** in the status bar) records typing, cursor moves, deletes, paste, editor commands and Taara commands (not mouse clicks); **Playback** (Ctrl+Alt+R); **Run a Macro Multiple Times…** (a count, or until the end of the file); **Save Current Recorded Macro…**, saved macros listed in the Macro menu, Load / Delete Saved Macro. Playback is one undo step |
 | Compare | Compare any two files side by side: Select for Compare / Compare with Selected in the Explorer and tab menus, or File → Compare With… (open, recent or any file). An open file's right side is editable |
@@ -33,6 +33,7 @@ Help → Welcome Tour.
 | C/C++ IntelliSense | **clangd** (LSP): semantic completion, hover, signature help, errors as you type (with a problems counter), Format Document (Shift+Alt+F), precise definition/references. One-click install of the official clangd (SHA-256 verified). Works without `compile_commands.json`: detects the STM32 device (`-DSTM32F407xx` → Cortex-M4), HAL/LL defines, include folders and the ARM GCC system headers from Makefile / CubeIDE / Keil / **EIDE** projects |
 | Terminal | Integrated terminal (Ctrl+`): PowerShell / Command Prompt / Git Bash in a real ConPTY, several terminals, theme colors, Ctrl+C/Ctrl+V copy-paste, **Ctrl+Click on `file.c:12:5` in the output opens it**, resizable / maximizable panel |
 | Build / Flash | Build (F7 / Ctrl+Shift+B), Rebuild, Clean, Flash (Ctrl+F8), Build & Flash (Ctrl+F9), toolbar buttons. Auto-detected from Makefile targets (`build` / `clean` / `run` like the Python version), STM32CubeIDE `Debug/makefile`, CMake / CMakePresets, or `.taara/tasks.json`. Flash with STM32CubeProgrammer (standalone or **bundled in STM32CubeIDE**), OpenOCD or st-flash; `${elf}` / `${bin}` resolve to the newest output. Saves all files first; gcc / ld errors go to the **Problems** panel (Ctrl+Shift+M) and the editor |
+| Serial Monitor | **SERIAL MONITOR** tab of the bottom panel (Ctrl+Alt+M, View / Terminal menu): pick a COM port (ST-LINK Virtual COM Port, USB-UART adapters, with their USB names) and a baud rate (1200 to 2 000 000 or any value), Connect. Several ports at once as tabs. Output keeps the firmware's ANSI colors; **timestamps** per line, **hex view** of received bytes, Ctrl+Click on `file.c:42` in the output. Keys typed in the output go to the device (like PuTTY); the input line sends a whole line with a chosen line ending (None / LF / CR / CR+LF), history with ↑ ↓, or **hex bytes** (`55 AA 01`). Data bits, parity, stop bits, flow control, DTR / RTS and a DTR reset pulse in the ⋯ menu; Save Output… to a `.log` file. A board that is unplugged or re-enumerates after a reset is **reconnected automatically**; Flash releases the port when the flash command uses it (UART bootloader, `port=COM5`) and reopens it afterwards. Connected ports show in the status bar |
 | Remote SSH | Built in (pure Rust, `russh`): **⇄** status-bar button or File → Open Remote Folder (SSH). Hosts from `~/.ssh/config` and recently used hosts; **paste a full command** (`ssh -p 50579 -i ~/.ssh/id_work user@host`, also `-l`, `-o Port=/User=/IdentityFile=`, `user@host:port`, `ssh://user@host:port`) and it is parsed into user / host / port / key, then a **folder browser on the host** picks the folder to open (type a path, Tab / Enter to go into a folder, Backspace to go up). While working remotely, File → Open Folder (Ctrl+Shift+O) browses the host by default, with a **Local…** button for a folder on this computer; auth via Windows ssh-agent, `~/.ssh/id_*` keys (ed25519 / ECDSA / RSA, passphrase prompt) or password; `~/.ssh/known_hosts` checked like OpenSSH (fingerprint prompt for new hosts, connection refused when a host key changed). Remote folder in the Explorer over SFTP, edit and save remote files, Search (grep on the host), Quick Open (find on the host), terminal = shell on the host, session restored on restart. Passwords are never stored |
 | Debugging | **Run and Debug** view (Ctrl+Shift+D) and Debug menu, like VS Code: F5 builds, starts the GDB server (**ST-LINK_gdbserver** from STM32CubeIDE/CubeProgrammer, or OpenOCD), loads the program and stops at `main()`; or `"server": "none"` to attach to any GDB server (J-Link, pyOCD, QEMU, Renode…). Breakpoints in the gutter / F9 (saved per project, follow edits), F10 / F11 / Shift+F11 / F6 / Shift+F5 / Ctrl+Shift+F5, floating debug toolbar, Variables (expandable structs and pointers, double-click to edit), Watch, Call Stack, hover values, Debug Console for GDB commands. Uses `arm-none-eabi-gdb` from EIDE, CubeIDE or PATH |
 | Git | **Source Control** view (Ctrl+Shift+G) with a change-count badge: staged / changes / merge conflicts, stage / unstage / discard per file or all, commit (Ctrl+Enter, smart commit, amend), pull / push (publishes new branches) / sync / fetch, side-by-side **diff viewer**. Editor gutter shows added / modified / deleted lines while you type; Explorer colors files by status (M / U / A / D); branch and ahead/behind in the status bar (click to checkout or create a branch). Uses your installed git, so its config, hooks and credentials apply |
@@ -126,7 +127,7 @@ so only published (non-draft, non-prerelease) releases are offered.
 | Quick Open / Command Palette | Ctrl+P / Ctrl+Shift+P |
 | Go to Line / Symbol in File / Symbol in Workspace | Ctrl+G / Ctrl+R / Ctrl+T |
 | Go Back / Go Forward | Alt+Left / Alt+Right |
-| Toggle Bookmark / Next / Previous | Ctrl+F2 / F2 / Shift+F2 |
+| Toggle Bookmark / Next / Previous / Bookmarks view | Ctrl+F2 or click the line number / F2 / Shift+F2 / Ctrl+Shift+F2 |
 | UPPERCASE / lowercase | Ctrl+Shift+U / Ctrl+U |
 | Duplicate / Delete / Move Line | Shift+Alt+Down / Ctrl+Shift+K / Alt+Up, Alt+Down |
 | Go to Definition / Peek / References | F12 or Ctrl+Click / Alt+F12 / Shift+F12 |
@@ -138,6 +139,7 @@ so only published (non-draft, non-prerelease) releases are offered.
 | Change Language Mode | Ctrl+K M |
 | Record Macro / Playback | Ctrl+Shift+R / Ctrl+Alt+R |
 | Toggle Terminal / New Terminal | Ctrl+` / Ctrl+Shift+` |
+| Serial Monitor | Ctrl+Alt+M |
 | Start or Continue / Stop / Restart debugging | F5 / Shift+F5 / Ctrl+Shift+F5 |
 | Step Over / Into / Out / Pause | F10 / F11 / Shift+F11 / F6 |
 | Toggle Breakpoint | F9 |
@@ -180,6 +182,7 @@ TaaraEditor/
 │   ├── line-ops.ts             # Line, case and blank operations
 │   ├── bookmarks.ts            # Bookmarks (Ctrl+F2 / F2)
 │   ├── token-styles.ts         # Style Token (Notepad++ token highlighting)
+│   ├── serial-format.ts        # Serial Monitor helpers: timestamps, hex dump, hex input
 │   ├── compare.ts              # Compare two files
 │   ├── encodings.ts            # Encodings for Reopen / Save with Encoding
 │   ├── preferences.ts          # Editor settings -> Monaco options
@@ -189,7 +192,7 @@ TaaraEditor/
 │   ├── keys.ts                 # Key combination parsing and display
 │   ├── macro.ts                # Macro recording and playback
 │   ├── updater.ts              # Update check / download / install (GitHub Releases)
-│   └── ui/                     # Explorer, search, extensions, outline, status bar, menus, quick pick, welcome tour, Settings and Keyboard Shortcuts editors
+│   └── ui/                     # Explorer, search, extensions, outline, status bar, menus, quick pick, welcome tour, Settings and Keyboard Shortcuts editors, terminal panel, Serial Monitor
 ├── tests/run.ts                # Unit tests (npm test, Node's built-in TypeScript support)
 ├── scripts/
 │   ├── version.mjs             # Set / check the version in all three manifests
@@ -201,6 +204,7 @@ TaaraEditor/
     ├── src/index.rs            # Incremental workspace symbol index
     ├── src/lsp.rs              # Language server bridge, clangd install, embedded compile-flag detection
     ├── src/pty.rs              # Terminal sessions (ConPTY via portable-pty), task runner
+    ├── src/serial.rs           # Serial Monitor: COM ports (serialport), reader threads, DTR/RTS
     ├── src/tasks.rs            # Build / clean / flash command detection, flash tools, artifacts
     ├── src/remote.rs           # Remote SSH: ssh_config, auth, known_hosts, SFTP, exec, remote shells
     ├── src/remote_host.rs      # Remote extension host: Node.js / scripts / extensions on the SSH host

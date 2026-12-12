@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { interpretProps, matchesGlob, parseEditorConfig, resolveProps } from "../src/editorconfig-core.ts";
 import { transformLines } from "../src/line-transform.ts";
 import { groupByLetter, hasNoExtension, languageFromContent } from "../src/language-detect.ts";
+import { LineStamper, hexDump, parseHex, portLabel, portsInCommand } from "../src/serial-format.ts";
 import { comboFromEvent, displayCombo, needsModifier, normalizeBinding, normalizeCombo } from "../src/keys.ts";
 
 let failed = 0;
@@ -158,6 +159,39 @@ test("languages grouped by letter", () => {
   const g = groupByLetter([{ id: "python", label: "Python" }, { id: "c", label: "C" }, { id: "cpp", label: "C++" }, { id: "x", label: "1C" }]);
   assert.deepEqual(g.map((x) => x.letter), ["#", "C", "P"]);
   assert.deepEqual(g[1].langs.map((l) => l.id), ["c", "cpp"]);
+});
+
+// ---------------------------------------------------------------- serial monitor
+const plain = (s: string) => s.replace(/\x1b\[\d+m/g, "");
+test("timestamps at the start of each line, across chunks", () => {
+  const st = new LineStamper();
+  const t = new Date(2026, 0, 1, 12, 3, 4, 5);
+  assert.equal(plain(st.push("boot\r\nre", t)), "[12:03:04.005] boot\r\n[12:03:04.005] re");
+  assert.equal(plain(st.push("ady\n", t)), "ady\n");
+  assert.equal(plain(st.push("\n", t)), "\n");
+  assert.equal(plain(st.push("x\r50%\r", t)), "[12:03:04.005] x\r50%\r");
+});
+test("hex dump rows of 16 bytes", () => {
+  const out = plain(hexDump(Uint8Array.from([0x48, 0x69, 0x0d, 0x0a])));
+  assert.equal(out, "48 69 0D 0A" + " ".repeat(47 - 11) + "  |Hi..|\r\n");
+  assert.equal(plain(hexDump(new Uint8Array(17))).split("\r\n").length, 3);
+});
+test("hex input", () => {
+  assert.deepEqual([...parseHex("55 AA 01")], [0x55, 0xaa, 1]);
+  assert.deepEqual([...parseHex("0x55,0xAA")], [0x55, 0xaa]);
+  assert.deepEqual([...parseHex("55aa01")], [0x55, 0xaa, 1]);
+  assert.deepEqual([...parseHex("5 A")], [5, 10]);
+  assert.throws(() => parseHex("hello"), /not a hex number/);
+  assert.throws(() => parseHex("55A"), /odd number/);
+});
+test("COM ports in a flash command", () => {
+  assert.deepEqual(portsInCommand('STM32_Programmer_CLI -c port=com5 br=115200 -w "a.bin" 0x08000000'), ["COM5"]);
+  assert.deepEqual(portsInCommand("st-flash write a.bin 0x8000000"), []);
+  assert.deepEqual(portsInCommand("x COM3 y COM3 COM12"), ["COM3", "COM12"]);
+});
+test("port labels", () => {
+  assert.equal(portLabel({ name: "COM5", description: "USB Serial Device (COM5)", manufacturer: "" }), "COM5 — USB Serial Device");
+  assert.equal(portLabel({ name: "COM1", description: "", manufacturer: "" }), "COM1");
 });
 
 console.log(`${passed} passed, ${failed} failed`);
