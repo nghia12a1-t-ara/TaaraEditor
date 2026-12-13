@@ -5,6 +5,7 @@ import { interpretProps, matchesGlob, parseEditorConfig, resolveProps } from "..
 import { transformLines } from "../src/line-transform.ts";
 import { groupByLetter, hasNoExtension, languageFromContent } from "../src/language-detect.ts";
 import { LineStamper, hexDump, parseHex, portLabel, portsInCommand } from "../src/serial-format.ts";
+import { compareTasks, dateLabel, formatDate, parseDateWord, parseQuickAdd, remindersFor, taskGroup, titleFromLine, type PlanTask } from "../src/planning-core.ts";
 import { comboFromEvent, displayCombo, needsModifier, normalizeBinding, normalizeCombo } from "../src/keys.ts";
 
 let failed = 0;
@@ -192,6 +193,79 @@ test("COM ports in a flash command", () => {
 test("port labels", () => {
   assert.equal(portLabel({ name: "COM5", description: "USB Serial Device (COM5)", manufacturer: "" }), "COM5 — USB Serial Device");
   assert.equal(portLabel({ name: "COM1", description: "", manufacturer: "" }), "COM1");
+});
+
+// ---------------------------------------------------------------- planning
+// Saturday 12 Dec 2026, 10:00 local.
+const NOW = new Date(2026, 11, 12, 10, 0);
+const task = (p: Partial<PlanTask>): PlanTask => ({ id: "t", title: "Task", notes: "", start: "", due: "", priority: "normal", done: false, created: "2026-12-01T00:00:00Z", folder: null, notified: [], ...p });
+test("date words", () => {
+  assert.equal(parseDateWord("today", NOW), "2026-12-12");
+  assert.equal(parseDateWord("tomorrow", NOW), "2026-12-13");
+  assert.equal(parseDateWord("mon", NOW), "2026-12-14");
+  assert.equal(parseDateWord("sat", NOW), "2026-12-19"); // the next one, not today
+  assert.equal(parseDateWord("Friday", NOW), "2026-12-18");
+  assert.equal(parseDateWord("+3d", NOW), "2026-12-15");
+  assert.equal(parseDateWord("+2w", NOW), "2026-12-26");
+  assert.equal(parseDateWord("+1m", NOW), "2027-01-12");
+  assert.equal(parseDateWord("2026-12-20", NOW), "2026-12-20");
+  assert.equal(parseDateWord("20/12", NOW), "2026-12-20");
+  assert.equal(parseDateWord("5/1", NOW), "2027-01-05"); // already past this year
+  assert.equal(parseDateWord("5/1/2026", NOW), "2026-01-05");
+  assert.equal(parseDateWord("fri@14:30", NOW), "2026-12-18T14:30");
+  assert.equal(parseDateWord("tomorrow@9", NOW), "2026-12-13T09:00");
+  assert.equal(parseDateWord("31/2", NOW), null);
+  assert.equal(parseDateWord("fri@25:00", NOW), null);
+  assert.equal(parseDateWord("soon", NOW), null);
+});
+test("quick add", () => {
+  assert.deepEqual(parseQuickAdd("Port I2C driver due:fri !high", NOW), { title: "Port I2C driver", start: "", due: "2026-12-18", priority: "high" });
+  assert.deepEqual(parseQuickAdd("Review start:mon due:+1w", NOW), { title: "Review", start: "2026-12-14", due: "2026-12-19", priority: "normal" });
+  assert.deepEqual(parseQuickAdd("Ratio due:later !l", NOW), { title: "Ratio due:later", start: "", due: "", priority: "low" });
+});
+test("task groups", () => {
+  assert.equal(taskGroup(task({ due: "2026-12-11" }), NOW), "overdue");
+  assert.equal(taskGroup(task({ due: "2026-12-12T09:00" }), NOW), "overdue");
+  assert.equal(taskGroup(task({ due: "2026-12-12" }), NOW), "today");
+  assert.equal(taskGroup(task({ due: "2026-12-12T18:00" }), NOW), "today");
+  assert.equal(taskGroup(task({ start: "2026-12-10", due: "2026-12-20" }), NOW), "progress");
+  assert.equal(taskGroup(task({ start: "2026-12-12T15:00" }), NOW), "today");
+  assert.equal(taskGroup(task({ due: "2026-12-20" }), NOW), "upcoming");
+  assert.equal(taskGroup(task({}), NOW), "nodate");
+  assert.equal(taskGroup(task({ done: true, due: "2026-12-01" }), NOW), "done");
+});
+test("date labels", () => {
+  assert.deepEqual(dateLabel(task({ due: "2026-12-10" }), NOW), { text: "Overdue 2d · 10 Dec", late: true });
+  assert.deepEqual(dateLabel(task({ due: "2026-12-13" }), NOW), { text: "Due tomorrow", late: false });
+  assert.deepEqual(dateLabel(task({ start: "2026-12-14", due: "2027-01-05T17:00" }), NOW), { text: "Starts Mon · Due 5 Jan 2027 17:00", late: false });
+  assert.equal(formatDate("2026-12-12T16:00", NOW), "today 16:00");
+});
+test("reminders fire once per stage, latest stage only", () => {
+  const kinds = (t: PlanTask, now = NOW, days = 1) => remindersFor(t, now, days).map((r) => r.kind);
+  assert.deepEqual(kinds(task({ due: "2026-12-13" })), ["soon"]);
+  assert.deepEqual(kinds(task({ due: "2026-12-13" }), NOW, 0), []);
+  assert.deepEqual(kinds(task({ due: "2026-12-12" })), ["due"]);
+  assert.deepEqual(kinds(task({ due: "2026-12-12T10:30" })), ["due"]); // one hour before
+  assert.deepEqual(kinds(task({ due: "2026-12-12T12:00" })), ["soon"]);
+  assert.deepEqual(kinds(task({ due: "2026-12-11" })), ["overdue"]);
+  assert.deepEqual(kinds(task({ due: "2026-12-20" })), []);
+  assert.deepEqual(kinds(task({ start: "2026-12-12" })), ["start"]);
+  assert.deepEqual(kinds(task({ start: "2026-12-12T11:00" })), []);
+  // Shown already: nothing; moved to another date: again.
+  const r = remindersFor(task({ start: "2026-12-12", due: "2026-12-11" }), NOW, 1);
+  assert.deepEqual(r.map((x) => x.kind), ["overdue"]);
+  assert.deepEqual(r[0].keys, ["soon@2026-12-11", "due@2026-12-11", "overdue@2026-12-11", "start@2026-12-12"]);
+  assert.deepEqual(kinds(task({ start: "2026-12-12", due: "2026-12-11", notified: r[0].keys })), []);
+  assert.deepEqual(kinds(task({ due: "2026-12-10", notified: r[0].keys })), ["overdue"]);
+  assert.deepEqual(kinds(task({ due: "2026-12-11", done: true })), []);
+  assert.deepEqual(kinds(task({ due: "2026-12-11", snoozeUntil: NOW.getTime() + 1000 })), []);
+});
+test("sorting and titles from code lines", () => {
+  const list = [task({ id: "a", due: "2026-12-20" }), task({ id: "b", due: "2026-12-15", priority: "low" }), task({ id: "c", due: "2026-12-15", priority: "high" }), task({ id: "d" })];
+  assert.deepEqual(list.sort(compareTasks).map((t) => t.id), ["c", "b", "a", "d"]);
+  assert.equal(titleFromLine("    // TODO: handle UART overrun"), "handle UART overrun");
+  assert.equal(titleFromLine("/* FIXME(nghia): check DMA */"), "check DMA");
+  assert.equal(titleFromLine("HAL_Init();"), "HAL_Init();");
 });
 
 console.log(`${passed} passed, ${failed} failed`);

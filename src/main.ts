@@ -34,7 +34,7 @@ import { clangdDetails, clangdState, installClangd, onClangdStatus, registerClan
 import { goToWorkspaceSymbol, indexWorkspace, initIndexing, onIndexStatus, registerNavigation } from "./navigation";
 import { h, icon, makeSash } from "./ui/dom";
 import { installSashCorner } from "./ui/sash-corner";
-import { createMenuBar, type MenuItem } from "./ui/menu";
+import { createMenuBar, showMenu, type MenuItem } from "./ui/menu";
 import { fuzzyScore, showFolderPicker, showInputBox, showQuickPick, type PickItem } from "./ui/quickpick";
 import { parseSshInput } from "./ssh-command";
 import { connect, connections, disconnect, isRemote, listHosts, onRemoteChange, remoteError, remotePath, setIdentityLookup, splitRemote } from "./remote";
@@ -42,6 +42,10 @@ import { Explorer } from "./ui/explorer";
 import { SearchView } from "./ui/search-view";
 import { ExtensionsView } from "./ui/extensions-view";
 import { BookmarksView } from "./ui/bookmarks-view";
+import { PlanningView } from "./ui/planning-view";
+import * as planning from "./planning";
+import { parseQuickAdd, titleFromLine } from "./planning-core";
+import { MenuId, MenuRegistry } from "monaco-editor/esm/vs/platform/actions/common/actions.js";
 import { Outline } from "./ui/outline";
 import { StatusBar } from "./ui/statusbar";
 import { TerminalPanel } from "./ui/terminal-panel";
@@ -112,6 +116,7 @@ const explorer = new Explorer({
 });
 const searchView = new SearchView();
 const bookmarksView = new BookmarksView();
+const planningView = new PlanningView();
 const extensionsView = new ExtensionsView({ reload: () => reloadWindow(), codeChanged: () => restartExtensionHost(), pickTheme: () => pickTheme(), pickIconTheme: () => pickIconTheme() });
 const debugActions = {
   start: () => startDebug(),
@@ -128,6 +133,7 @@ const views: Record<string, { title: string; icon: Parameters<typeof icon>[0]; e
   debug: { title: "Run and Debug", icon: "bug", el: debugView.el, key: "Ctrl+Shift+D" },
   extensions: { title: "Extensions", icon: "extensions", el: extensionsView.el, key: "Ctrl+Shift+X" },
   bookmarks: { title: "Bookmarks", icon: "bookmark", el: bookmarksView.el, key: "Ctrl+Shift+F2" },
+  planning: { title: "Planning", icon: "planning", el: planningView.el, key: "Ctrl+Alt+P" },
 };
 
 // ------------------------------------------------------------------ debugging
@@ -192,7 +198,9 @@ function showView(name: string, toggle = false) {
   document.querySelectorAll(".activity").forEach((a) => a.classList.toggle("active", (a as HTMLElement).dataset.view === settings.sidebarView));
   if (settings.sidebarView === "extensions") extensionsView.render();
   if (settings.sidebarView === "bookmarks") bookmarksView.render();
+  if (settings.sidebarView === "planning") planningView.render();
   notifyExtView();
+  syncActivityBar();
   saveSettings();
 }
 
@@ -203,6 +211,7 @@ function setSidebarVisible(v: boolean) {
   document.querySelectorAll(".activity").forEach((a) => a.classList.toggle("active", v && (a as HTMLElement).dataset.view === settings.sidebarView));
   notifyExtView();
   syncToolbar(); // the Bookmarks toolbar button shows whether its view is open
+  syncActivityBar();
   saveSettings();
 }
 
@@ -210,10 +219,11 @@ function addSidebarView(v: { id: string; title: string; iconCss: string; el: HTM
   removeSidebarView(v.id);
   const mask = h("span", { class: "activity-mask" });
   if (v.iconCss) mask.style.setProperty("--icon", v.iconCss);
-  const button = h("button", { class: "activity", title: v.title, dataset: { view: v.id } }, v.iconCss ? mask : h("span", { text: v.title.slice(0, 2) }));
+  const button = h("button", { class: "activity", title: v.title, dataset: { view: v.id, item: v.id } }, v.iconCss ? mask : h("span", { text: v.title.slice(0, 2) }));
   button.addEventListener("click", () => showView(v.id, true));
   $("activitybar").querySelector(".activity-spacer")!.before(button);
   extViews.set(v.id, { title: v.title, el: v.el, onVisibility: v.onVisibility, button });
+  syncActivityBar();
   if (wantedView === v.id || v.aliases?.includes(wantedView)) {
     wantedView = "";
     showView(v.id);
@@ -327,14 +337,97 @@ function syncToolbar() {
 function buildActivityBar() {
   const bar = $("activitybar");
   for (const [name, v] of Object.entries(views)) {
-    const btn = h("button", { class: "activity", title: `${v.title} (${v.key})`, dataset: { view: name } }, icon(v.icon));
+    const btn = h("button", { class: "activity", title: `${v.title} (${v.key})`, dataset: { view: name, item: name } }, icon(v.icon));
     btn.addEventListener("click", () => showView(name, true));
     bar.append(btn);
   }
   bar.append(h("div", { class: "activity-spacer" }));
-  const outlineBtn = h("button", { class: "activity", title: "Function List" }, icon("outline"));
+  const outlineBtn = h("button", { class: "activity", title: "Function List", dataset: { item: "outline" } }, icon("outline"));
   outlineBtn.addEventListener("click", () => setOutlineVisible(!settings.outlineVisible));
   bar.append(outlineBtn);
+  // Right-click: choose the items shown in the bar, like VS Code.
+  bar.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    const clicked = (e.target as HTMLElement).closest<HTMLElement>(".activity")?.dataset.item;
+    showMenu(activityBarMenu(clicked), e.clientX, e.clientY);
+  });
+  syncActivityBar();
+}
+
+/** Every item of the activity bar, in bar order: [id, title]. */
+function activityItems(): [string, string][] {
+  return [...$("activitybar").querySelectorAll<HTMLElement>(".activity[data-item]")].map((b) => {
+    const id = b.dataset.item!;
+    return [id, views[id]?.title ?? extViews.get(id)?.title ?? (id === "outline" ? "Function List" : id)];
+  });
+}
+
+function setActivityHidden(id: string, hidden: boolean) {
+  const rest = settings.hiddenActivities.filter((x) => x !== id);
+  settings.hiddenActivities = hidden ? [...rest, id] : rest;
+  syncActivityBar();
+  saveSettings();
+}
+
+function activityBarMenu(clicked?: string): MenuItem[] {
+  const items = activityItems();
+  const title = items.find(([id]) => id === clicked)?.[1];
+  const shown = items.filter(([id]) => !settings.hiddenActivities.includes(id)).length;
+  return [
+    ...(clicked && title ? [{ label: `Hide '${title}'`, disabled: shown <= 1, action: () => setActivityHidden(clicked, true) }, "-" as const] : []),
+    ...items.map(([id, label]): MenuItem => {
+      const hidden = settings.hiddenActivities.includes(id);
+      // Keep at least one item, or the bar (and its menu) would be empty.
+      return { label, checked: !hidden, disabled: !hidden && shown <= 1, action: () => setActivityHidden(id, !hidden) };
+    }),
+    "-",
+    { label: "Reset Activity Bar", action: () => ((settings.hiddenActivities = ["debug"]), syncActivityBar(), saveSettings()) },
+  ];
+}
+
+/** Hide the items the user hid; a hidden view still shows its icon while it is open, like VS Code. */
+function syncActivityBar() {
+  for (const b of document.querySelectorAll<HTMLElement>("#activitybar .activity[data-item]")) {
+    const id = b.dataset.item!;
+    const open = settings.sidebarVisible && settings.sidebarView === id;
+    b.style.display = settings.hiddenActivities.includes(id) && !open ? "none" : "";
+  }
+}
+
+/** Overdue / today's tasks as a badge on the Planning icon. */
+function updatePlanningBadge() {
+  const btn = document.querySelector<HTMLElement>('.activity[data-view="planning"]');
+  const n = planning.attentionCount();
+  if (btn) btn.dataset.badge = n ? String(n > 99 ? "99+" : n) : "";
+}
+
+/** "Add to Planning" from the editor: the selection or the current line becomes the title, linked to the line. */
+async function addTaskFromLine() {
+  const doc = editors.active;
+  const ed = editors.editor;
+  const pos = ed.getPosition();
+  if (!doc || !pos) return;
+  const sel = ed.getSelection();
+  const selected = sel && !sel.isEmpty() ? doc.model.getValueInRange(sel).split(/\r?\n/)[0] : "";
+  const suggested = titleFromLine(selected || doc.model.getLineContent(pos.lineNumber)).slice(0, 200);
+  const line = sel && !sel.isEmpty() ? sel.startLineNumber : pos.lineNumber;
+  const text = await showInputBox({
+    prompt: `New task linked to ${doc.title}:${line} — add "due:fri", "start:mon", "!high" if you like`,
+    value: suggested,
+    validate: (v) => (v.trim() ? null : "Type a title for the task"),
+  });
+  if (!text?.trim()) return;
+  const p = parseQuickAdd(text, new Date());
+  if (!p.title) return;
+  const t = planning.addTask({ ...p, link: doc.path ? { path: doc.path, line } : undefined });
+  showView("planning");
+  planningView.reveal(t);
+}
+
+/** The "Add to Planning" item of the editor context menu. */
+function initPlanningMenu() {
+  monaco.editor.registerCommand("taara.planning.addTaskFromLine", () => void exec("planning.addTaskFromLine"));
+  MenuRegistry.appendMenuItem(MenuId.EditorContext, { command: { id: "taara.planning.addTaskFromLine", title: "Add to Planning..." }, group: "2_planning", order: 1 });
 }
 
 function renderWelcome() {
@@ -607,6 +700,7 @@ async function openFolder(path?: string, reveal = true) {
   statusBar.render();
   extHostFoldersChanged();
   copilotFoldersChanged();
+  planning.refresh(); // tasks of this project
 }
 
 /** The folders of the window changed (extension, Add / Remove Folder). */
@@ -648,6 +742,7 @@ async function closeFolder() {
   updateTitle();
   statusBar.render();
   extHostFoldersChanged();
+  planning.refresh();
 }
 
 async function openFiles() {
@@ -1083,6 +1178,13 @@ function registerCommands() {
   command("go.prevTab", "View: Previous Editor", "Ctrl+Shift+Tab", () => editors.cycle(-1));
   command("view.explorer", "View: Show Explorer", "Ctrl+Shift+E", () => showView("explorer"));
   command("view.bookmarks", "View: Show Bookmarks", "Ctrl+Shift+F2", () => showView("bookmarks", true));
+  command("view.planning", "View: Show Planning", "Ctrl+Alt+P", () => showView("planning", true));
+  command("planning.addTask", "Planning: Add Task", undefined, () => {
+    showView("planning");
+    planningView.focusQuickAdd();
+  });
+  command("planning.addTaskFromLine", "Planning: Add Task from Current Line", undefined, () => addTaskFromLine());
+  command("planning.checkReminders", "Planning: Check Reminders Now", undefined, () => planning.checkReminders());
   command("view.search", "View: Show Search", "Ctrl+Shift+F", () => exec("edit.findInFiles"));
   command("view.extensions", "View: Show Extensions", "Ctrl+Shift+X", () => {
     showView("extensions");
@@ -1344,6 +1446,7 @@ function buildMenuBar() {
         item("view.search", "Search"),
         item("view.extensions", "Extensions"),
         item("view.bookmarks", "Bookmarks"),
+        item("view.planning", "Planning"),
         item("view.outline", "Function List", { checked: settings.outlineVisible }),
         item("view.toggleSidebar", "Sidebar", { checked: settings.sidebarVisible }),
         item("serial.show", "Serial Monitor"),
@@ -1672,6 +1775,14 @@ async function main() {
   editors.onEachEditor((ed) => eolRefreshers.push(installEolMarkers(ed, () => settings.renderWhitespace)));
   refreshEolMarkers = () => eolRefreshers.forEach((r) => r());
   buildActivityBar();
+  planning.onPlanningChange(updatePlanningBadge);
+  planning.initPlanning({
+    reveal: (t) => {
+      showView("planning");
+      planningView.reveal(t);
+    },
+  });
+  updatePlanningBadge();
   installKeybindings();
   initEditorConfig();
   initSaveParticipants();
@@ -1784,6 +1895,7 @@ async function main() {
   }
   bookmarks.initBookmarks();
   tokenStyles.initTokenStyles((id) => void exec(id));
+  initPlanningMenu();
   if (activeFile) {
     const d = editors.findByPath(activeFile);
     if (d) editors.activate(d);

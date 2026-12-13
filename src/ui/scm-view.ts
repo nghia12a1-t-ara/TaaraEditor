@@ -1,8 +1,9 @@
 // Source Control view (Ctrl+Shift+G) and the side-by-side diff viewer.
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { basename, dirname, errorMessage, relativePath } from "../api";
-import { editors } from "../editor-manager";
+import { api, basename, dirname, errorMessage, relativePath } from "../api";
+import { editors, type ExtraTab } from "../editor-manager";
+import { settings } from "../settings";
 import { fileIcon } from "../file-icons";
 import * as g from "../git";
 import { languageForPath, monaco } from "../monaco-setup";
@@ -229,16 +230,38 @@ export class ScmView {
 
 // ------------------------------------------------------------------ diff viewer
 
-let diffEditor: monaco.editor.IStandaloneDiffEditor | null = null;
-let diffHost: HTMLElement | null = null;
-let diffModels: monaco.editor.ITextModel[] = [];
+/** A diff shown as an editor tab (Source Control, Compare, files changed on disk), like VS Code. */
+interface TextDiffTab {
+  tab: ExtraTab;
+  editor: monaco.editor.IStandaloneDiffEditor;
+  /** Models created for this diff (disposed with it); a live document model isn't in here. */
+  owned: monaco.editor.ITextModel[];
+  title: HTMLElement;
+  openBtn: HTMLElement;
+  open?: () => void;
+  modified: monaco.editor.ITextModel;
+}
+const textDiffs = new Map<string, TextDiffTab>();
+// A diff whose right side was an open document goes away when that document is closed.
+editors.on("docs", () => {
+  for (const [key, d] of textDiffs) if (d.modified?.isDisposed()) disposeDiff(key);
+});
 
+function disposeDiff(key: string) {
+  const d = textDiffs.get(key);
+  if (!d) return;
+  textDiffs.delete(key);
+  d.editor.setModel(null);
+  d.editor.dispose();
+  d.owned.forEach((m) => m.dispose());
+  editors.removeExtraTab(d.tab);
+}
+
+/** Close the active diff tab (or the last one opened). */
 export function closeDiff() {
-  if (!diffHost) return;
-  diffHost.style.display = "none";
-  diffEditor?.setModel(null);
-  diffModels.forEach((m) => m.dispose());
-  diffModels = [];
+  const active = [...textDiffs.entries()].find(([, d]) => editors.activeExtra === d.tab || editors.activeRight === d.tab);
+  const key = active?.[0] ?? [...textDiffs.keys()].pop();
+  if (key) disposeDiff(key);
 }
 
 /**
@@ -255,10 +278,24 @@ export async function openDiff(f: g.GitFile, staged: boolean) {
   else {
     // Working tree: the open editor model (live, editable) or the file on disk.
     const doc = editors.findByPath(f.path);
-    right = doc ? doc.model : (await invoke<{ content: string }>("read_text_file", { path: f.path }).catch(() => ({ content: "" }))).content;
+    if (doc) right = doc.model;
+    else {
+      const file = await api.readTextFile(f.path).catch(() => null);
+      if (!file) {
+        // An untracked folder with its own .git (a nested repository) is listed as one entry.
+        const isFolder = await api.readDir(f.path.replace(/[\\/]$/, "")).then(() => true, () => false);
+        if (isFolder) {
+          message(`${basename(f.path.replace(/[\\/]$/, ""))} is a folder with its own Git repository (or an untracked folder), so it has no diff. Open it as a folder, or add it as a submodule, to see its changes.`, { title: "Source Control", kind: "info" });
+          return;
+        }
+      }
+      right = file?.content ?? "";
+    }
   }
   showTextDiff({
+    key: `git:${staged ? "staged" : "working"}:${f.path.toLowerCase()}`,
     title: `${basename(f.path)} (${staged ? "Index ↔ HEAD" : "Working Tree ↔ Index"})`,
+    tabTitle: `${basename(f.path)} (${staged ? "Index" : "Working Tree"})`,
     original: left,
     modified: right,
     language: lang,
@@ -268,57 +305,80 @@ export async function openDiff(f: g.GitFile, staged: boolean) {
 }
 
 /**
- * Side-by-side diff overlay over the editor area. `modified` may be a live document model
- * (edits in the diff go straight to the document) or plain text.
+ * Side-by-side diff in an editor tab. `modified` may be a live document model (edits in the diff
+ * go straight to the document, Ctrl+S saves it) or plain text. Opening the same `key` again
+ * refreshes that tab instead of adding one.
  */
-export function showTextDiff(o: { title: string; original: string; modified: monaco.editor.ITextModel | string; language: string; readOnly: boolean; open?: () => void }) {
-  const area = document.getElementById("editor-area")!;
-  if (!diffHost) {
-    const editorEl = h("div", { class: "diff-editor" });
-    const title = h("span", { class: "diff-title" });
+export function showTextDiff(o: { key?: string; title: string; tabTitle?: string; original: string; modified: monaco.editor.ITextModel | string; language: string; readOnly: boolean; open?: () => void }) {
+  const key = o.key ?? o.title;
+  let d = textDiffs.get(key);
+  if (!d) {
+    const host = h("div", { class: "diff-tab-editor" });
+    const title = h("span", { class: "diff-tab-title" });
     const inline = h("button", { class: "icon-button", title: "Toggle Inline View", text: "⇄" });
-    diffHost = h(
-      "div",
-      { class: "diff-overlay" },
-      h(
-        "div",
-        { class: "diff-header" },
-        title,
-        h("span", { class: "spacer" }),
-        inline,
-        h("button", { class: "icon-button diff-open", title: "Open File" }, icon("file")),
-        h("button", { class: "icon-button", title: "Close (Esc)", onclick: () => closeDiff() }, icon("close")),
-      ),
-      editorEl,
-    );
-    area.append(diffHost);
-    diffEditor = monaco.editor.createDiffEditor(editorEl, { automaticLayout: true, readOnly: false, originalEditable: false, renderSideBySide: true, fontSize: 13, ignoreTrimWhitespace: false });
+    const openBtn = h("button", { class: "icon-button", title: "Open File" }, icon("file"));
+    const el = h("div", { class: "diff-tab" }, h("div", { class: "diff-tab-toolbar" }, title, h("span", { class: "spacer" }), inline, openBtn), host);
+    const editor = monaco.editor.createDiffEditor(host, {
+      automaticLayout: true,
+      readOnly: false,
+      originalEditable: false,
+      renderSideBySide: true,
+      fontFamily: settings.fontFamily,
+      fontSize: settings.fontSize,
+      ignoreTrimWhitespace: false,
+    });
     let sideBySide = true;
     inline.addEventListener("click", () => {
       sideBySide = !sideBySide;
-      diffEditor!.updateOptions({ renderSideBySide: sideBySide });
+      editor.updateOptions({ renderSideBySide: sideBySide });
     });
-    diffHost.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeDiff();
-    });
+    const created: TextDiffTab = {
+      editor,
+      owned: [],
+      title,
+      openBtn,
+      modified: null as unknown as monaco.editor.ITextModel,
+      tab: {
+        id: `textdiff:${key}`,
+        title: o.tabTitle ?? o.title,
+        el,
+        onClose: () => disposeDiff(key),
+        // Ctrl+S in the diff saves the document shown on the right.
+        onSave: () => {
+          const doc = editors.docs.find((x) => x.model === created.modified);
+          return doc ? editors.save(doc) : true;
+        },
+        onVisibility: (visible) => {
+          if (!visible) return;
+          editor.layout();
+          editor.getModifiedEditor().focus();
+        },
+      },
+    };
+    openBtn.addEventListener("click", () => created.open?.());
+    d = created;
+    textDiffs.set(key, d);
   }
-  closeDiff();
+  // New content (the file may have changed since the tab was opened).
+  const oldOwned = d.owned;
   const original = monaco.editor.createModel(o.original, o.language);
-  diffModels.push(original);
-  let modified: monaco.editor.ITextModel;
-  if (typeof o.modified === "string") {
-    modified = monaco.editor.createModel(o.modified, o.language);
-    diffModels.push(modified);
-  } else modified = o.modified;
-  diffEditor!.setModel({ original, modified });
-  diffEditor!.updateOptions({ readOnly: o.readOnly });
-  diffHost!.querySelector<HTMLElement>(".diff-title")!.textContent = o.title;
-  const openBtn = diffHost!.querySelector<HTMLElement>(".diff-open")!;
-  openBtn.style.display = o.open ? "" : "none";
-  openBtn.onclick = () => {
-    closeDiff();
-    o.open?.();
-  };
-  diffHost!.style.display = "";
-  setTimeout(() => diffEditor!.getModifiedEditor().focus(), 50);
+  const modified = typeof o.modified === "string" ? monaco.editor.createModel(o.modified, o.language) : o.modified;
+  d.owned = typeof o.modified === "string" ? [original, modified] : [original];
+  d.modified = modified;
+  d.editor.setModel({ original, modified });
+  d.editor.updateOptions({ readOnly: o.readOnly });
+  oldOwned.forEach((m) => m.dispose());
+  d.title.textContent = o.title;
+  d.open = o.open;
+  d.openBtn.style.display = o.open ? "" : "none";
+  if (editors.extraTabs.includes(d.tab)) editors.activateExtra(d.tab);
+  else editors.addExtraTab(d.tab, true);
+  // Jump to the first change once the diff is computed.
+  const editor = d.editor;
+  const once = editor.onDidUpdateDiff(() => {
+    once.dispose();
+    const first = editor.getLineChanges()?.[0];
+    if (first) editor.getModifiedEditor().revealLineInCenter(Math.max(1, first.modifiedStartLineNumber || first.modifiedEndLineNumber || 1));
+    editor.getModifiedEditor().focus();
+  });
 }

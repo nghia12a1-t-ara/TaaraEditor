@@ -74,6 +74,8 @@ export const icons = {
   build: svg('<path d="m14 6 4 4"/><path d="M15.5 4.5 19.5 8.5 17 11 13 7z"/><path d="M14.5 9.5 5 19a1.4 1.4 0 0 1-2-2l9.5-9.5"/>'),
   flash: svg('<rect x="7" y="9" width="10" height="11" rx="1.5"/><path d="M9.5 9V7M14.5 9V7M5 12h2M5 16h2M17 12h2M17 16h2"/><path d="M12 2v5"/><path d="m10 5 2 2 2-2"/>'),
   bookmark: svg('<path d="M7 3.5h10a1 1 0 0 1 1 1V21l-6-4.2L6 21V4.5a1 1 0 0 1 1-1z"/>'),
+  planning: svg('<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="m9 15 2 2 4-4"/>'),
+  link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
   pin: svg('<path d="M12 16v5"/><path d="M8 3h8l-1.2 5.5L18 12v2H6v-2l3.2-3.5z"/>'),
 } as const;
 

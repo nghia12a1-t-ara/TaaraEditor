@@ -81,6 +81,8 @@ function builtinSettings(d: SettingsEditorDeps): SettingDef[] {
     { key: "serial.dtr", category: "Serial Monitor", title: "Assert DTR", description: "Set DTR when a port opens. USB CDC firmware often waits for it; boards with DTR wired to reset may need it off.", kind: "boolean" },
     { key: "serial.rts", category: "Serial Monitor", title: "Assert RTS", description: "Set RTS when a port opens (ignored with hardware flow control).", kind: "boolean" },
     { key: "serial.echo", category: "Serial Monitor", title: "Echo Sent Text", description: "Show what you send from the input line in the output.", kind: "boolean" },
+    { key: "planning.remindDaysBefore", category: "Planning", title: "Remind Before Deadline", description: "Days before a task's deadline to show a \"due soon\" reminder (0 = only on the day).", kind: "number", min: 0, max: 30 },
+    { key: "planning.systemNotifications", category: "Planning", title: "Windows Notifications", description: "When Taara is in the background, also show reminders as Windows notifications and flash the taskbar button.", kind: "boolean" },
     { key: "clangd.enabled", category: "C/C++", title: "clangd", description: "Use clangd for C/C++ completion, errors, hover and formatting.", kind: "boolean", changed: () => d.exec("clangd.restart") },
     { key: "clangd.path", category: "C/C++", title: "clangd Path", description: "clangd.exe to use. Empty: find it automatically.", kind: "string", changed: () => d.exec("clangd.restart") },
     { key: "extensionHost.enabled", category: "Extensions", title: "Run Extension Code", description: "Run the code of installed extensions (Node.js extension host). Takes effect after Developer: Reload Window.", kind: "boolean" },

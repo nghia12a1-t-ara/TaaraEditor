@@ -8,7 +8,9 @@
     "core:window:allow-close",
     "core:window:allow-destroy",
     "core:window:allow-set-title",
+    "core:window:allow-request-user-attention",
     "dialog:default",
+    "notification:default",
     "window-state:default",
     "updater:default"
   ]

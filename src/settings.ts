@@ -1,5 +1,6 @@
 // User settings + session state, persisted as JSON by the Rust side.
 import { api } from "./api";
+import type { PlanTask } from "./planning-core";
 
 export interface SearchSettings {
   query: string;
@@ -75,6 +76,17 @@ export interface SerialSettings {
   echo: boolean;
 }
 
+export interface PlanningSettings {
+  tasks: PlanTask[];
+  /** "Due soon" reminder this many days before a deadline (0 = only on the day). */
+  remindDaysBefore: number;
+  /** Also show a Windows notification when Taara is in the background. */
+  systemNotifications: boolean;
+  /** Show the tasks of the open project only, or of every project. */
+  scope: "project" | "all";
+  showCompleted: boolean;
+}
+
 export interface Settings {
   theme: string;
   iconTheme: string;
@@ -90,6 +102,8 @@ export interface Settings {
   sidebarView: string;
   outlineVisible: boolean;
   outlineWidth: number;
+  /** Activity bar items hidden from the bar (view ids, "ext:<container>", "outline"). */
+  hiddenActivities: string[];
   disabledExtensions: string[];
   recentFolders: string[];
   /** Recently opened files (local or ssh://), newest first. */
@@ -115,6 +129,8 @@ export interface Settings {
   lastMacro: MacroStep[];
   /** Bookmarked lines by lower-cased file path (bookmarks.ts). */
   bookmarks: Record<string, { path: string; lines: number[] }>;
+  /** Planning: tasks with start / due dates and reminders (planning.ts). */
+  planning: PlanningSettings;
   /** Automatic updates from GitHub Releases. */
   update: { checkOnStartup: boolean; skipVersion: string };
   /** Remote SSH: hosts connected to before (not in ~/.ssh/config), newest first. */
@@ -154,6 +170,7 @@ const defaults: Settings = {
   sidebarView: "explorer",
   outlineVisible: false,
   outlineWidth: 240,
+  hiddenActivities: ["debug"],
   disabledExtensions: [],
   recentFolders: [],
   recentFiles: [],
@@ -203,6 +220,7 @@ const defaults: Settings = {
   macros: [],
   lastMacro: [],
   bookmarks: {},
+  planning: { tasks: [], remindDaysBefore: 1, systemNotifications: true, scope: "project", showCompleted: true },
   update: { checkOnStartup: true, skipVersion: "" },
   remote: { recent: [] },
   onboarded: false,
@@ -229,6 +247,8 @@ export async function loadSettings(): Promise<void> {
       settings.clangd = { ...defaults.clangd, ...(stored.clangd ?? {}) };
       settings.terminal = { ...defaults.terminal, ...(stored.terminal ?? {}) };
       settings.serial = { ...defaults.serial, ...(stored.serial ?? {}) };
+      settings.planning = { ...defaults.planning, ...(stored.planning ?? {}) };
+      settings.planning.tasks = [...(stored.planning?.tasks ?? [])].map((t) => ({ ...t, notified: t.notified ?? [] }));
       settings.update = { ...defaults.update, ...(stored.update ?? {}) };
       settings.remote = { ...defaults.remote, ...(stored.remote ?? {}) };
       settings.extConfig = { ...(stored.extConfig ?? {}) };
