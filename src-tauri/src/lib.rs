@@ -1,5 +1,5 @@
 mod backup;
-mod debug;
+mod process;
 mod extensions;
 mod exthost;
 mod fs_cmds;
@@ -15,8 +15,8 @@ mod search;
 mod serial;
 mod secrets;
 mod settings;
+mod shell;
 mod symbols;
-mod tasks;
 mod webview;
 mod win;
 
@@ -38,14 +38,14 @@ fn get_startup_paths() -> Vec<String> {
     paths_from_args(std::env::args().skip(1), None)
 }
 
-/// Stop clangd, terminals, debug servers and serial ports (before the updater replaces the
+/// Stop clangd, terminals, helper processes and serial ports (before the updater replaces the
 /// executable, so no child process keeps files of the install folder busy).
 #[tauri::command]
 fn stop_child_processes(app: tauri::AppHandle) {
     use tauri::Manager;
     lsp::stop_all(&app.state::<std::sync::Arc<lsp::LspState>>());
     pty::kill_all(&app.state::<std::sync::Arc<pty::PtyState>>());
-    debug::kill_all(&app.state::<std::sync::Arc<debug::ProcState>>());
+    process::kill_all(&app.state::<std::sync::Arc<process::ProcState>>());
     serial::close_all(&app.state::<std::sync::Arc<serial::SerialState>>());
 }
 
@@ -75,7 +75,7 @@ pub fn run() {
         .manage(std::sync::Arc::new(pty::PtyState::default()))
         .manage(std::sync::Arc::new(serial::SerialState::default()))
         .manage(std::sync::Arc::new(remote::RemoteState::default()))
-        .manage(std::sync::Arc::new(debug::ProcState::default()))
+        .manage(std::sync::Arc::new(process::ProcState::default()))
         .manage(std::sync::Arc::new(webview::WebviewState::default()))
         // Extension webviews: their own origin (http://taara-webview.localhost on Windows).
         .register_asynchronous_uri_scheme_protocol("taara-webview", |ctx, request, responder| {
@@ -110,18 +110,15 @@ pub fn run() {
             lsp::cpp_project_config,
             pty::pty_shells,
             pty::pty_spawn,
-            pty::pty_spawn_task,
-            tasks::task_config,
-            tasks::task_find_artifact,
-            tasks::task_init_config,
-            tasks::toolchain_info,
             git::git_status,
+            git::git_path,
+            shell::shell_integration_status,
+            shell::shell_integration_set,
             git::git_run,
             git::git_show,
-            debug::proc_start,
-            debug::proc_write,
-            debug::proc_kill,
-            debug::debug_tools,
+            process::proc_start,
+            process::proc_write,
+            process::proc_kill,
             remote::ssh_hosts,
             remote::ssh_connect,
             remote::ssh_disconnect,

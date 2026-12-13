@@ -22,6 +22,7 @@ import { editorPrefOptions } from "./preferences";
 import { FAVORITE_LANGUAGES, allLanguages, languageMenu, setDocLanguage } from "./language-menu";
 import { initEditorConfig, reapplyEditorConfig } from "./editorconfig";
 import { initSaveParticipants } from "./save-participants";
+import { initExplorerIntegration } from "./shell-integration";
 import { initAutoSave } from "./autosave";
 import * as macro from "./macro";
 import { comboFromEvent, normalizeBinding } from "./keys";
@@ -49,13 +50,10 @@ import { MenuId, MenuRegistry } from "monaco-editor/esm/vs/platform/actions/comm
 import { Outline } from "./ui/outline";
 import { StatusBar } from "./ui/statusbar";
 import { TerminalPanel } from "./ui/terminal-panel";
-import { DebugView, createDebugToolbar } from "./ui/debug-view";
-import * as dbg from "./debug";
 import { ScmView, closeDiff } from "./ui/scm-view";
 import * as git from "./git";
 import { refreshGit } from "./git";
 import { SerialMonitor } from "./ui/serial-monitor";
-import { buildAndFlash, configureTasks, describeConfig, onBuildStatus, runTask, taskConfig } from "./build-tasks";
 import { installEolMarkers } from "./eol-markers";
 import { checkForUpdates, initUpdater, onUpdateState, promptInstall, type UpdateState } from "./updater";
 import { showOnboarding } from "./ui/onboarding";
@@ -118,54 +116,15 @@ const searchView = new SearchView();
 const bookmarksView = new BookmarksView();
 const planningView = new PlanningView();
 const extensionsView = new ExtensionsView({ reload: () => reloadWindow(), codeChanged: () => restartExtensionHost(), pickTheme: () => pickTheme(), pickIconTheme: () => pickIconTheme() });
-const debugActions = {
-  start: () => startDebug(),
-  stop: () => dbg.stopDebugging(),
-  restart: () => dbg.restartDebugging(buildBeforeDebug),
-  configure: () => configureDebug(),
-};
-const debugView = new DebugView(debugActions);
 const scmView = new ScmView();
 const views: Record<string, { title: string; icon: Parameters<typeof icon>[0]; el: HTMLElement; key: string }> = {
   explorer: { title: "Explorer", icon: "files", el: explorer.el, key: "Ctrl+Shift+E" },
   search: { title: "Search", icon: "search", el: searchView.el, key: "Ctrl+Shift+F" },
   scm: { title: "Source Control", icon: "sourceControl", el: scmView.el, key: "Ctrl+Shift+G" },
-  debug: { title: "Run and Debug", icon: "bug", el: debugView.el, key: "Ctrl+Shift+D" },
   extensions: { title: "Extensions", icon: "extensions", el: extensionsView.el, key: "Ctrl+Shift+X" },
   bookmarks: { title: "Bookmarks", icon: "bookmark", el: bookmarksView.el, key: "Ctrl+Shift+F2" },
   planning: { title: "Planning", icon: "planning", el: planningView.el, key: "Ctrl+Alt+P" },
 };
-
-// ------------------------------------------------------------------ debugging
-
-async function buildBeforeDebug(): Promise<boolean> {
-  const r = await runTask("build", terminal);
-  return r?.code === 0;
-}
-
-function startDebug() {
-  terminal.clearDebugConsole();
-  terminal.showView("debug");
-  showView("debug");
-  return dbg.startDebugging(buildBeforeDebug);
-}
-
-/** F5: start, or continue when paused. */
-function debugContinueOrStart() {
-  const st = dbg.debugState();
-  if (st === "inactive") startDebug();
-  else if (st === "stopped") dbg.continueExecution();
-}
-
-async function configureDebug() {
-  await configureTasks();
-  message(
-    'Debug settings live in the "debug" section of .taara/tasks.json:\n\n' +
-      '"debug": {\n  "server": "auto",          // auto | stlink | openocd | none\n  "target": "127.0.0.1:3333", // GDB server address when server is "none"\n  "stopAtMain": true,\n  "load": true,\n  "buildFirst": true,\n  "initCommands": []\n}\n\n' +
-      'Use "server": "none" to attach to a GDB server you start yourself (J-Link, pyOCD, QEMU, Renode, a remote probe…).',
-    { title: "Configure debugging", kind: "info" },
-  );
-}
 
 /** Sidebar views contributed by extensions (webview views), keyed "ext:<container>". */
 const extViews = new Map<string, { title: string; el: HTMLElement; onVisibility: (visible: boolean) => void; button: HTMLElement }>();
@@ -276,13 +235,6 @@ function buildToolbar() {
     return el;
   };
   const sep = () => h("div", { class: "toolbar-sep" });
-  // Build / Flash, like the Compile / Flash Programming buttons of the Python version.
-  const svgButton = (id: string, title: string, name: Parameters<typeof icon>[0]) => {
-    const el = h("button", { class: "tool-button tool-svg", title: `${title}${keyOf(id) ? ` (${keyOf(id)})` : ""}`, onclick: () => exec(id) }, icon(name));
-    el.addEventListener("mousedown", (e) => e.preventDefault());
-    toolbarButtons.push({ el, isEnabled: () => !!settings.session.folder });
-    return el;
-  };
   // Sidebar view toggles drawn with the theme's icons.
   const viewButton = (id: string, title: string, name: Parameters<typeof icon>[0], isOn: () => boolean) => {
     const el = h("button", { class: "tool-button tool-svg", title: `${title}${keyOf(id) ? ` (${keyOf(id)})` : ""}`, onclick: () => exec(id) }, icon(name));
@@ -308,15 +260,6 @@ function buildToolbar() {
       button("view.whitespace", "Show All Characters", showAllIcon, { isOn: () => settings.renderWhitespace }),
       button("view.outline", "Function List", functionListIcon, { isOn: () => settings.outlineVisible }),
       viewButton("view.bookmarks", "Bookmarks", "bookmark", () => settings.sidebarVisible && settings.sidebarView === "bookmarks"),
-    ),
-    sep(),
-    h(
-      "div",
-      { class: "toolbar" },
-      svgButton("build.build", "Build", "build"),
-      svgButton("build.flash", "Flash Programming", "flash"),
-      svgButton("debug.start", "Start Debugging", "bug"),
-      svgButton("debug.stop", "Stop Debugging", "stop"),
     ),
   );
   editors.on("active", syncToolbar);
@@ -381,7 +324,7 @@ function activityBarMenu(clicked?: string): MenuItem[] {
       return { label, checked: !hidden, disabled: !hidden && shown <= 1, action: () => setActivityHidden(id, !hidden) };
     }),
     "-",
-    { label: "Reset Activity Bar", action: () => ((settings.hiddenActivities = ["debug"]), syncActivityBar(), saveSettings()) },
+    { label: "Reset Activity Bar", action: () => ((settings.hiddenActivities = []), syncActivityBar(), saveSettings()) },
   ];
 }
 
@@ -1021,7 +964,7 @@ function registerCommands() {
   command("file.save", "File: Save", "Ctrl+S", () => editors.saveActive());
   command("file.saveAs", "File: Save As...", "Ctrl+Shift+S", () => editors.saveAs());
   command("file.saveAll", "File: Save All", "Ctrl+Alt+S", () => editors.saveAll());
-  command("file.close", "View: Close Editor", "Ctrl+W", () => editors.close());
+  command("file.close", "View: Close Editor", "Ctrl+W", () => editors.closeVisible());
   command("file.closeAll", "View: Close All Editors", "Ctrl+Shift+W", () => editors.closeAll());
   command("file.reopenClosed", "View: Reopen Closed Editor", "Ctrl+Shift+T", () => editors.reopenClosed());
   command("file.openRecent", "File: Open Recent...", undefined, openRecent);
@@ -1121,22 +1064,6 @@ function registerCommands() {
   command("view.terminal", "View: Toggle Terminal", "Ctrl+`", () => terminal.toggle());
   command("terminal.new", "Terminal: Create New Terminal", "Ctrl+Shift+`", () => terminal.create());
   command("terminal.kill", "Terminal: Kill the Active Terminal Instance", undefined, () => terminal.killActive());
-  command("build.build", "Build: Build Project", "F7", () => runTask("build", terminal));
-  command("build.rebuild", "Build: Rebuild Project", "Ctrl+Alt+F7", () => runTask("rebuild", terminal));
-  command("build.clean", "Build: Clean Project", undefined, () => runTask("clean", terminal));
-  command("build.flash", "Build: Flash Programming", "Ctrl+F8", () => runTask("flash", terminal));
-  command("build.buildFlash", "Build: Build and Flash", "Ctrl+F9", () => buildAndFlash(terminal));
-  command("debug.start", "Debug: Start Debugging / Continue", "F5", debugContinueOrStart);
-  command("debug.stop", "Debug: Stop Debugging", "Shift+F5", () => dbg.stopDebugging());
-  command("debug.restart", "Debug: Restart", "Ctrl+Shift+F5", () => (dbg.debugState() === "inactive" ? startDebug() : dbg.restartDebugging(buildBeforeDebug)));
-  command("debug.pause", "Debug: Pause", "F6", () => dbg.pauseExecution());
-  command("debug.stepOver", "Debug: Step Over", "F10", () => dbg.stepOver());
-  command("debug.stepInto", "Debug: Step Into", "F11", () => dbg.stepInto());
-  command("debug.stepOut", "Debug: Step Out", "Shift+F11", () => dbg.stepOut());
-  command("debug.toggleBreakpoint", "Debug: Toggle Breakpoint", "F9", () => dbg.toggleBreakpoint());
-  command("debug.removeAll", "Debug: Remove All Breakpoints", undefined, () => dbg.removeAllBreakpoints());
-  command("debug.configure", "Debug: Configure Debugger (.taara/tasks.json)", undefined, configureDebug);
-  command("view.debug", "View: Show Run and Debug", "Ctrl+Shift+D", () => showView("debug"));
   command("view.scm", "View: Show Source Control", "Ctrl+Shift+G", () => {
     showView("scm");
     scmView.focusMessage();
@@ -1149,12 +1076,6 @@ function registerCommands() {
   command("git.fetch", "Git: Fetch", undefined, () => gitAction(() => git.fetch()));
   command("git.refresh", "Git: Refresh", undefined, () => git.refreshGit());
   command("git.closeDiff", "Git: Close Diff", undefined, () => closeDiff());
-  command("view.debugConsole", "View: Show Debug Console", "Ctrl+Shift+Y", () => terminal.showView("debug"));
-  command("build.configure", "Build: Configure Build Tasks (.taara/tasks.json)", undefined, configureTasks);
-  command("build.showConfig", "Build: Show Detected Build Configuration", undefined, async () => {
-    const c = await taskConfig().catch(() => null);
-    message(c ? describeConfig(c) : "Open a project folder first.", { title: "Build configuration", kind: "info" });
-  });
   command("view.problems", "View: Show Problems", "Ctrl+Shift+M", () => terminal.showView("problems"));
   // Serial Monitor (UART), a tab of the bottom panel.
   command("serial.show", "Serial Monitor: Show", "Ctrl+Alt+M", () => {
@@ -1320,7 +1241,7 @@ function buildMenuBar() {
           ],
         },
         "-",
-        item("file.close", undefined, { disabled: !editors.active }),
+        item("file.close", undefined, { disabled: !editors.active && !editors.visibleExtra }),
         item("file.closeFolder", undefined, { disabled: !settings.session.folder }),
         "-",
         item("file.exit"),
@@ -1447,6 +1368,7 @@ function buildMenuBar() {
         item("view.extensions", "Extensions"),
         item("view.bookmarks", "Bookmarks"),
         item("view.planning", "Planning"),
+        item("view.problems", "Problems"),
         item("view.outline", "Function List", { checked: settings.outlineVisible }),
         item("view.toggleSidebar", "Sidebar", { checked: settings.sidebarVisible }),
         item("serial.show", "Serial Monitor"),
@@ -1482,44 +1404,6 @@ function buildMenuBar() {
         item("go.nextTab", "Next Editor"),
         item("go.prevTab", "Previous Editor"),
       ],
-    },
-    {
-      label: "Build",
-      items: () => [
-        item("build.build", "Build"),
-        item("build.rebuild", "Rebuild"),
-        item("build.clean", "Clean"),
-        "-",
-        item("build.flash", "Flash Programming"),
-        item("build.buildFlash", "Build and Flash"),
-        "-",
-        item("view.problems", "Problems"),
-        item("build.showConfig", "Show Build Configuration..."),
-        item("build.configure", "Configure Build Tasks..."),
-      ],
-    },
-    {
-      label: "Debug",
-      items: () => {
-        const st = dbg.debugState();
-        return [
-          item("debug.start", st === "stopped" ? "Continue" : "Start Debugging", { disabled: st === "running" || st === "starting" }),
-          item("debug.stop", "Stop Debugging", { disabled: st === "inactive" }),
-          item("debug.restart", "Restart Debugging", { disabled: st === "inactive" }),
-          "-",
-          item("debug.pause", "Pause", { disabled: st !== "running" }),
-          item("debug.stepOver", "Step Over", { disabled: st !== "stopped" }),
-          item("debug.stepInto", "Step Into", { disabled: st !== "stopped" }),
-          item("debug.stepOut", "Step Out", { disabled: st !== "stopped" }),
-          "-",
-          item("debug.toggleBreakpoint", "Toggle Breakpoint", { disabled: !editors.active }),
-          item("debug.removeAll", "Remove All Breakpoints"),
-          "-",
-          item("view.debug", "Run and Debug"),
-          item("view.debugConsole", "Debug Console"),
-          item("debug.configure", "Configure Debugger..."),
-        ];
-      },
     },
     {
       label: "Terminal",
@@ -1569,8 +1453,7 @@ function buildMenuBar() {
 /** App commands that still work while the terminal has focus. */
 const TERMINAL_PASSTHROUGH = new Set([
   "view.terminal", "terminal.new", "file.quickOpen", "view.commandPalette", "edit.findInFiles", "view.explorer",
-  "build.build", "build.rebuild", "build.flash", "build.buildFlash", "view.problems", "serial.show",
-  "view.scm", "debug.start", "debug.stop", "debug.restart", "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "view.debug", "view.debugConsole",
+  "view.problems", "serial.show", "view.scm",
   "view.search", "view.extensions", "view.toggleSidebar", "go.nextTab", "go.prevTab", "go.workspaceSymbol",
   ...Array.from({ length: 9 }, (_, i) => `go.tab${i + 1}`),
 ]);
@@ -1592,7 +1475,6 @@ function rebuildKeybindings() {
   // Extra keys of a few commands, unless the user changed that command's key.
   const aliases: [string, string][] = [
     ["ctrl+shift+f", "edit.findInFiles"],
-    ["ctrl+shift+b", "build.build"], // VS Code's build shortcut
     ["ctrl+shift+=", "view.zoomIn"],
   ];
   for (const [k, id] of aliases) if (!userChanged(id)) byKey.set(k, id);
@@ -1768,7 +1650,6 @@ async function main() {
     statusBar.setClangdStatus(text ? `${icon} ${text}` : "", detail, `clangd-${state}`, clangdMenu);
   });
   statusBar.onProblemsClick(() => terminal.showView("problems"));
-  onBuildStatus((text, detail, cls) => statusBar.setBuildStatus(text, detail, cls, () => terminal.showView(cls === "build-failed" ? "problems" : "terminal")));
   buildMenuBar();
   buildToolbar();
   const eolRefreshers: (() => void)[] = [];
@@ -1786,6 +1667,7 @@ async function main() {
   installKeybindings();
   initEditorConfig();
   initSaveParticipants();
+  initExplorerIntegration();
   initAutoSave();
   macro.initMacros({
     exec,
@@ -1799,13 +1681,10 @@ async function main() {
   });
 
   outline = new Outline($("outline"), () => setOutlineVisible(false));
-  dbg.initDebugEditor();
   git.initGitEditor();
   git.onGitChange(updateGitStatus);
   statusBar.onGitClick(() => branchPicker(), () => gitAction(() => git.sync()));
-  createDebugToolbar($("editor-area"), debugActions);
   terminal = new TerminalPanel($("panel"), $("panel-sash"));
-  terminal.onDebugCommand = (cmd) => dbg.consoleCommand(cmd);
   serialMonitor = new SerialMonitor();
   serialMonitor.onStatus = (text, title) => statusBar.setSerialStatus(text, title, () => terminal.showView("serial"));
   terminal.attachSerial(serialMonitor);
@@ -1843,7 +1722,6 @@ async function main() {
     extHostThemeChanged();
     refreshWebviewThemes();
   });
-  dbg.onDebugConsole((text, kind) => terminal.debugLog(text, kind));
   terminal.listShells().then((s) => (terminalShells = s));
   if (settings.panelVisible) terminal.show(false);
   $("sidebar").style.width = `${settings.sidebarWidth}px`;

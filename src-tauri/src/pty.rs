@@ -134,30 +134,7 @@ pub fn pty_spawn(
             None => cmd.env_remove(k),
         }
     }
-    spawn_session(app, state.inner(), cmd, cwd, cols, rows, None).map_err(|e| format!("Cannot start {shell}: {e}"))
-}
-
-/// Run a command line (build / flash task) in a terminal. The command is
-/// written to a temporary .cmd file so quoting and `&&` work exactly as typed.
-#[tauri::command]
-pub fn pty_spawn_task(app: AppHandle, state: tauri::State<'_, Arc<PtyState>>, command: String, cwd: Option<String>, cols: u16, rows: u16) -> Result<u32, String> {
-    if cfg!(windows) {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let script = std::env::temp_dir().join(format!("taara-task-{stamp}.cmd"));
-        // CRLF line endings for cmd.exe; UTF-8 code page for non-ASCII paths.
-        let lines: Vec<&str> = command.lines().collect();
-        let body = format!("@echo off\r\nchcp 65001 >nul\r\n{}\r\nexit /b %ERRORLEVEL%\r\n", lines.join("\r\n"));
-        std::fs::write(&script, body).map_err(|e| e.to_string())?;
-        let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
-        let mut cmd = CommandBuilder::new(comspec);
-        cmd.args(["/d", "/c"]);
-        cmd.arg(&script);
-        spawn_session(app, state.inner(), cmd, cwd, cols, rows, Some(script))
-    } else {
-        let mut cmd = CommandBuilder::new("/bin/sh");
-        cmd.args(["-c", &command]);
-        spawn_session(app, state.inner(), cmd, cwd, cols, rows, None)
-    }
+    spawn_session(app, state.inner(), cmd, cwd, cols, rows).map_err(|e| format!("Cannot start {shell}: {e}"))
 }
 
 fn spawn_session(
@@ -167,7 +144,6 @@ fn spawn_session(
     cwd: Option<String>,
     cols: u16,
     rows: u16,
-    cleanup: Option<PathBuf>,
 ) -> Result<u32, String> {
     let pair = native_pty_system()
         .openpty(PtySize { rows: rows.max(2), cols: cols.max(10), pixel_width: 0, pixel_height: 0 })
@@ -210,9 +186,6 @@ fn spawn_session(
         // Let the reader flush the last output before the session closes.
         std::thread::sleep(std::time::Duration::from_millis(150));
         state_ref.sessions.lock().unwrap().remove(&id);
-        if let Some(p) = cleanup {
-            let _ = std::fs::remove_file(p);
-        }
         let _ = app.emit("pty://exit", PtyExit { id, code });
     });
     Ok(id)

@@ -9,7 +9,7 @@
 //!   data/                   globalStorage / workspaceStorage / logs
 //!
 //! The host process talks over the exec channel's stdin/stdout with the same
-//! `proc://line` / `proc://exit` events as local processes (debug.rs).
+//! `proc://line` / `proc://exit` events as local processes (process.rs).
 
 use crate::remote::{conn, exec_on, sh_quote, Conn, RemoteState};
 use serde::{Deserialize, Serialize};

@@ -96,7 +96,7 @@ export class ScmView {
           ];
     const head = h(
       "div",
-      { class: "debug-section-head scm-section-head" },
+      { class: "section-head scm-section-head" },
       icon(closed ? "chevronRight" : "chevronDown", "twistie"),
       h("span", { text: title }),
       h("span", { class: "spacer" }),
@@ -242,9 +242,9 @@ interface TextDiffTab {
   modified: monaco.editor.ITextModel;
 }
 const textDiffs = new Map<string, TextDiffTab>();
-// A diff whose right side was an open document goes away when that document is closed.
-editors.on("docs", () => {
-  for (const [key, d] of textDiffs) if (d.modified?.isDisposed()) disposeDiff(key);
+// A diff whose right side is an open document closes with that document (before its model goes).
+editors.onWillClose((doc) => {
+  for (const [key, d] of textDiffs) if (d.modified === doc.model) disposeDiff(key);
 });
 
 function disposeDiff(key: string) {

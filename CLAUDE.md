@@ -14,7 +14,7 @@ but keep code, comments, commit messages and README in English.
   menus, keybindings, session). `editor-manager.ts` owns documents, tabs and the two editor
   groups. `ext-host.ts` is the UI side of the extension host. `ui/` holds views and widgets.
 - `src-tauri/src/` — Rust commands, one module per area (`fs_cmds`, `search`, `index`, `lsp`,
-  `pty`, `tasks`, `remote` (SSH), `debug` (process bridge + tools), `git`, `extensions`,
+  `pty`, `serial`, `remote` (SSH), `process` (process bridge for the extension host), `git`, `extensions`,
   `marketplace`, `exthost` (Node.js), `webview` (extension webview scheme), `secrets`, `win`).
   Every command is registered in `lib.rs` (`generate_handler!`).
 - `src-tauri/exthost/` — the extension host itself: plain CommonJS run by Node.js

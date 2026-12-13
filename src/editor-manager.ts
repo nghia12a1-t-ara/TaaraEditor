@@ -560,6 +560,8 @@ class EditorManager {
         this.emit("active");
       }
     }
+    // Views that show this model elsewhere (a diff tab) let go of it while it is still alive.
+    for (const l of this.closeListeners) l(doc);
     doc.model.dispose();
     this.renderTabs();
     this.emit("docs");
@@ -1055,6 +1057,26 @@ class EditorManager {
   }
 
   // ---------------------------------------------------------------- extra tabs
+
+  private closeListeners: ((doc: Doc) => void)[] = [];
+
+  /** Called when a document closes, before its model is disposed. */
+  onWillClose(l: (doc: Doc) => void) {
+    this.closeListeners.push(l);
+  }
+
+  /** The extra tab (diff, webview panel) shown in the focused group, if that group shows one. */
+  get visibleExtra(): ExtraTab | null {
+    return this.activeGroup === 2 ? (this.rightShowsDoc ? null : this.activeRight) : this.activeExtra;
+  }
+
+  /** Close what the focused group shows: an extra tab, or the document (Ctrl+W). */
+  closeVisible(): Promise<boolean> {
+    const extra = this.visibleExtra;
+    if (!extra) return this.close();
+    extra.onClose();
+    return Promise.resolve(true);
+  }
 
   addExtraTab(t: ExtraTab, activate = true) {
     t.group ??= 1;

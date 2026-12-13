@@ -1,6 +1,6 @@
 //! Extension host support: finds (or installs) Node.js and tells the front
 //! end where the host script and the per-extension storage live. The host
-//! process itself runs through the line bridge in `debug.rs` (`proc_start`).
+//! process itself runs through the line bridge in `process.rs` (`proc_start`).
 
 use crate::fs_cmds::display_path;
 use crate::lsp::{hide_window, on_path, tools_dir};

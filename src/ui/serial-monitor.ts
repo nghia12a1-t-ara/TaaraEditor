@@ -10,7 +10,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { saveSettings, settings, type SerialSettings } from "../settings";
 import { onThemeScopes } from "../themes";
-import { BAUD_RATES, LINE_ENDINGS, LineStamper, formatTime, hexDump, lineEndingText, parseHex, portLabel, portsInCommand, type LineEnding } from "../serial-format";
+import { BAUD_RATES, LINE_ENDINGS, LineStamper, formatTime, hexDump, lineEndingText, parseHex, portLabel, type LineEnding } from "../serial-format";
 import { h, icon } from "./dom";
 import { showMenu, type MenuItem } from "./menu";
 import { linkFilePaths, terminalTheme } from "./terminal-panel";
@@ -539,24 +539,6 @@ export class SerialMonitor {
     await invoke("serial_set_signals", { id: s.id, dtr: !s.opts.dtr });
     await new Promise((r) => setTimeout(r, 100));
     if (s.id !== null) await invoke("serial_set_signals", { id: s.id, dtr: s.opts.dtr }).catch(() => {});
-  }
-
-  // ---------------------------------------------------------------- flash integration
-
-  /**
-   * Close the ports a flash command uses (a UART bootloader on the same COM port) and return
-   * a function that reopens them afterwards. ST-LINK / SWD flashing does not touch them.
-   */
-  async releaseFor(command: string): Promise<() => Promise<void>> {
-    const names = new Set(portsInCommand(command));
-    const held = this.sessions.filter((s) => names.has(s.port.toUpperCase()) && (s.state === "connected" || s.state === "waiting"));
-    for (const s of held) {
-      await this.disconnect(s);
-      this.message(s, `${DIM}Port released for flashing…${RESET}`);
-    }
-    return async () => {
-      for (const s of held) if (this.sessions.includes(s) && s.state === "closed" && !(await this.open(s, true))) this.scheduleReconnect();
-    };
   }
 
   // ---------------------------------------------------------------- rendering

@@ -90,11 +90,6 @@ export function parseHex(text: string): Uint8Array {
   return Uint8Array.from(out);
 }
 
-/** COM ports named in a command line (a flash tool talking to a UART bootloader), upper-cased. */
-export function portsInCommand(cmd: string): string[] {
-  return [...new Set([...cmd.matchAll(/\bCOM(\d+)\b/gi)].map((m) => `COM${m[1]}`))];
-}
-
 /** Label of a port in the picker: `COM5 — STLink Virtual COM Port`. */
 export function portLabel(p: { name: string; description: string; manufacturer: string }): string {
   // Windows often names the device "USB Serial Device (COM5)": drop the repeated port.

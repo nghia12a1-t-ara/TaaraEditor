@@ -463,13 +463,14 @@ button {
 
 .tab:hover .tab-close,
 .tab.active .tab-close,
+.tab.dirty .tab-close {
+  visibility: visible;
+}
+
 /* The file was deleted on disk while open (content kept, like VS Code). */
 .tab.deleted .tab-label {
   text-decoration: line-through;
   opacity: 0.8;
-}
-.tab.dirty .tab-close {
-  visibility: visible;
 }
 
 .tab-close:hover {
@@ -1597,15 +1598,6 @@ kbd {
   user-select: text;
 }
 
-/* Build status in the status bar */
-.status-item.build-running {
-  font-style: italic;
-}
-
-.status-item.build-failed {
-  background: rgba(241, 76, 76, 0.45);
-}
-
 /* Remote SSH indicator (far left of the status bar, like VS Code) */
 .status-item.remote-indicator {
   padding: 0 10px;
@@ -1618,28 +1610,13 @@ kbd {
   color: #ffffff;
 }
 
-/* ---------------------------------------------------------------- debugging */
+/* ---------------------------------------------------------------- editor area */
 
 #editor-area {
   position: relative;
 }
 
-/* Breakpoint dot in the glyph margin */
-.monaco-editor .debug-bp::before {
-  content: "";
-  display: block;
-  width: 10px;
-  height: 10px;
-  margin: 4px 0 0 5px;
-  border-radius: 50%;
-  background: #e51400;
-}
-
-.monaco-editor .debug-bp.unverified::before {
-  background: #848484;
-}
-
-/* Bookmark (Ctrl+F2): a blue ribbon in its own glyph lane, next to breakpoints. */
+/* Bookmark (Ctrl+F2): a blue ribbon in the glyph margin. */
 .monaco-editor .bookmark-glyph::before {
   content: "";
   display: block;
@@ -1650,109 +1627,8 @@ kbd {
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
 }
 
-/* Current execution line */
-.monaco-editor .debug-current-line {
-  background: rgba(255, 238, 0, 0.18);
-  outline: 1px solid rgba(255, 238, 0, 0.45);
-}
-
-.monaco-editor .debug-current-arrow::after {
-  content: "➜";
-  position: absolute;
-  left: 3px;
-  color: #ffcc00;
-  font-size: 14px;
-  line-height: 18px;
-}
-
-/* Floating debug toolbar */
-.debug-toolbar {
-  position: absolute;
-  top: 4px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 50;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 6px;
-  background: var(--menu-bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-}
-
-.debug-toolbar .icon-button {
-  width: 28px;
-  height: 26px;
-}
-
-.debug-toolbar .icon-button:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.debug-toolbar .dbg-continue {
-  color: #3fb950;
-}
-
-.debug-toolbar .dbg-pause {
-  color: #4fc1ff;
-}
-
-.debug-toolbar .dbg-restart {
-  color: #3fb950;
-}
-
-.debug-toolbar .dbg-stop {
-  color: #f14c4c;
-}
-
-.debug-grip {
-  opacity: 0.4;
-  font-size: 10px;
-  padding-right: 4px;
-  cursor: default;
-}
-
-/* Run and Debug view */
-.debug-sections {
-  flex: 1;
-  overflow: auto;
-}
-
-.debug-start {
-  padding: 4px 20px 12px;
-}
-
-.debug-start-button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  width: 100%;
-  padding: 6px;
-}
-
-.debug-start p {
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.debug-start .link {
-  color: var(--link);
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.debug-status {
-  padding: 4px 20px 8px;
-  font-size: 12px;
-  color: var(--fg-muted);
-  text-transform: capitalize;
-}
-
-.debug-section-head {
+/* Collapsible section headers (Source Control) */
+.section-head {
   display: flex;
   align-items: center;
   height: 22px;
@@ -1763,104 +1639,7 @@ kbd {
   border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 
-.debug-section-head .spacer {
-  flex: 1;
-}
-
-.debug-empty {
-  padding: 4px 22px;
-  font-size: 12px;
-}
-
-.var-row {
-  font-family: var(--ui-font);
-  font-size: 12.5px;
-}
-
-.var-name {
-  color: #c586c0;
-  flex: none;
-}
-
-[data-theme="light"] .var-name {
-  color: #a31595;
-}
-
-.var-sep {
-  flex: none;
-  opacity: 0.7;
-}
-
-.var-value {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  user-select: text;
-}
-
-.var-value.error {
-  color: var(--error);
-}
-
-.frame-row {
-  padding-left: 22px;
-}
-
-.frame-func {
-  flex: none;
-}
-
-.bp-row {
-  padding-left: 14px;
-}
-
-.bp-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #e51400;
-  flex: none;
-  margin-right: 4px;
-}
-
-/* Debug console */
-.debug-console {
-  display: flex;
-  flex-direction: column;
-}
-
-.debug-console-output {
-  flex: 1;
-  overflow: auto;
-  padding: 4px 20px;
-  font-family: var(--editor-font, Consolas, monospace);
-  font-size: 12.5px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  user-select: text;
-}
-
-.dc-err {
-  color: var(--error);
-}
-
-.dc-cmd {
-  color: #4fc1ff;
-}
-
-.dc-info {
-  color: var(--fg-muted);
-}
-
-.debug-console-prompt {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 12px 6px 20px;
-  flex: none;
-}
-
-.debug-console-input {
+.section-head .spacer {
   flex: 1;
 }
 

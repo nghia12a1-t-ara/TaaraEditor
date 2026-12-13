@@ -13,7 +13,7 @@ extension code ──require("vscode")──> src-tauri/exthost/api.js (one API 
       │                                   ▼
       │                          JSON lines over stdin/stdout  (core.js `rpc`)
       ▼                                   │
-Node.js process  <── proc_start (debug.rs: line bridge, job object kills the tree) ──> Rust
+Node.js process  <── proc_start (process.rs: line bridge, job object kills the tree) ──> Rust
                                           │  proc://line events
                                           ▼
                      src/ext-host.ts: `handlers` (host -> UI requests), `events` (notifications),

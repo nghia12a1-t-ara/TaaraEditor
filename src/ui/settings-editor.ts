@@ -1,5 +1,6 @@
 // Settings editor (File → Preferences → Settings, Ctrl+,): VS Code-style searchable list of
 // Taara's settings and the settings contributed by extensions. Changes apply immediately.
+import { applyExplorerIntegration } from "../shell-integration";
 import { editors, type ExtraTab } from "../editor-manager";
 import { extensionConfigDefault, extensionConfigSchema, extensionConfigValue, setExtensionConfig } from "../ext-host";
 import { defaultSetting, saveSettings, settings } from "../settings";
@@ -72,6 +73,14 @@ function builtinSettings(d: SettingsEditorDeps): SettingDef[] {
     { key: "theme", category: "Workbench", title: "Color Theme", description: "Colors of the editor and the window.", kind: "action", button: "Change Color Theme…", run: () => d.exec("view.theme") },
     { key: "iconTheme", category: "Workbench", title: "File Icon Theme", description: "Icons of files and folders.", kind: "action", button: "Change File Icon Theme…", run: () => d.exec("view.iconTheme") },
     { key: "keybindings", category: "Workbench", title: "Keyboard Shortcuts", description: "Change the keys of any command.", kind: "action", button: "Open Keyboard Shortcuts", run: () => d.exec("view.keybindings") },
+    {
+      key: "explorerContextMenu",
+      category: "Workbench",
+      title: "Windows Explorer Context Menu",
+      description: 'Add "Edit with Taara Editor" to files, "Open with Taara Editor" to folders (also on the empty space of a folder), and Taara to the "Open with" list of every file. On Windows 11 the first two are under "Show more options".',
+      kind: "boolean",
+      changed: () => void applyExplorerIntegration(true),
+    },
     { key: "update.checkOnStartup", category: "Workbench", title: "Check for Updates", description: "Look for a new Taara version a few seconds after starting.", kind: "boolean" },
     { key: "terminal.defaultShell", category: "Terminal", title: "Default Shell", description: "Shell of new terminals (PowerShell, Command Prompt, Git Bash...). Empty: the first one found.", kind: "string" },
     { key: "serial.dataBits", category: "Serial Monitor", title: "Data Bits", description: "Data bits of the ports the Serial Monitor opens (8 for almost every board).", kind: "number", min: 5, max: 8 },

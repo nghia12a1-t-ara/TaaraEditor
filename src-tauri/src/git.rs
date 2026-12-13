@@ -11,6 +11,12 @@ fn git_exe() -> Result<PathBuf, String> {
     on_path(if cfg!(windows) { "git.exe" } else { "git" }).ok_or_else(|| "Git is not installed (git was not found in PATH)".to_string())
 }
 
+/// Where git is installed, for the welcome tour (None when it isn't on PATH).
+#[tauri::command]
+pub fn git_path() -> Option<String> {
+    git_exe().ok().map(|p| display_path(&p))
+}
+
 /// Run git in `cwd`. Never prompts in the terminal (credential helpers with a
 /// GUI, like Git Credential Manager, still work).
 fn git(cwd: &Path, args: &[&str]) -> Result<std::process::Output, String> {

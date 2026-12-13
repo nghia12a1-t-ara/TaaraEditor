@@ -1,19 +1,15 @@
-//! Debugging support: a line-based process bridge (for GDB/MI and GDB
-//! servers) and detection of the debug tools installed on this machine.
+//! A line-based process bridge: start a program, write to its stdin, and get its
+//! stdout / stderr as events (the Node.js extension host runs through it).
 
-use crate::fs_cmds::display_path;
-use crate::lsp::{hide_window, on_path};
+use crate::lsp::hide_window;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
-
-// ------------------------------------------------------------------ process bridge
 
 struct Proc {
     child: Child,
@@ -42,7 +38,7 @@ struct ProcExit {
 }
 
 /// Start a process whose stdout/stderr are forwarded line by line as
-/// `proc://line` events (used for gdb --interpreter=mi and GDB servers).
+/// `proc://line` events.
 #[tauri::command]
 pub fn proc_start(
     app: AppHandle,
@@ -120,85 +116,5 @@ pub fn kill_all(state: &ProcState) {
             job.terminate();
         }
         let _ = p.child.kill();
-    }
-}
-
-// ------------------------------------------------------------------ tool detection
-
-#[derive(Serialize, Default)]
-pub struct DebugTools {
-    pub gdb: Option<String>,
-    pub stlink_server: Option<String>,
-    /// Folder with STM32_Programmer_CLI (ST-LINK_gdbserver needs it, `-cp`).
-    pub cube_programmer_dir: Option<String>,
-    pub openocd: Option<String>,
-    pub jlink_server: Option<String>,
-}
-
-fn cubeide_plugin_tools(fragment: &str, exe: &str) -> Option<PathBuf> {
-    let mut found = Vec::new();
-    for ide in fs::read_dir(r"C:\ST").into_iter().flatten().filter_map(Result::ok) {
-        let plugins = ide.path().join("STM32CubeIDE").join("plugins");
-        for p in fs::read_dir(&plugins).into_iter().flatten().filter_map(Result::ok) {
-            if p.file_name().to_string_lossy().contains(fragment) {
-                let candidate = p.path().join("tools").join("bin").join(exe);
-                if candidate.is_file() {
-                    found.push(candidate);
-                }
-            }
-        }
-    }
-    found.sort();
-    found.pop()
-}
-
-fn find_gdb() -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "arm-none-eabi-gdb.exe" } else { "arm-none-eabi-gdb" };
-    if let Some(p) = on_path(exe) {
-        return Some(p);
-    }
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let p = PathBuf::from(home).join(".eide").join("tools").join("gcc_arm").join("bin").join(exe);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    cubeide_plugin_tools("gnu-tools-for-stm32", exe)
-}
-
-#[tauri::command]
-pub async fn debug_tools() -> Result<DebugTools, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let stlink = on_path("ST-LINK_gdbserver.exe").or_else(|| cubeide_plugin_tools("stlink-gdb-server", "ST-LINK_gdbserver.exe"));
-        let cube = on_path("STM32_Programmer_CLI.exe")
-            .or_else(|| {
-                [std::env::var_os("ProgramFiles"), std::env::var_os("ProgramFiles(x86)")]
-                    .into_iter()
-                    .flatten()
-                    .map(|b| PathBuf::from(b).join(r"STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe"))
-                    .find(|p| p.is_file())
-            })
-            .or_else(|| cubeide_plugin_tools("cubeprogrammer", "STM32_Programmer_CLI.exe"));
-        DebugTools {
-            gdb: find_gdb().map(|p| display_path(&p)),
-            stlink_server: stlink.map(|p| display_path(&p)),
-            cube_programmer_dir: cube.and_then(|p| p.parent().map(display_path)),
-            openocd: on_path("openocd.exe").or_else(|| on_path("openocd")).map(|p| display_path(&p)),
-            jlink_server: on_path("JLinkGDBServerCL.exe").or_else(|| cubeide_plugin_tools("jlink", "JLinkGDBServerCL.exe")).map(|p| display_path(&p)),
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_gdb_somewhere_or_none() {
-        // Must not panic whatever is installed.
-        let _ = find_gdb();
-        let _ = cubeide_plugin_tools("does-not-exist", "x.exe");
     }
 }

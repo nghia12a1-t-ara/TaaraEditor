@@ -4,28 +4,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { allThemes, applyTheme } from "../themes";
 import { clangdApi, clangdState, installClangd } from "../clangd";
 import { saveSettings, settings } from "../settings";
+import { applyExplorerIntegration } from "../shell-integration";
 import { h } from "./dom";
 
 export interface OnboardingActions {
   exec: (command: string) => void;
   keyOf: (command: string) => string | undefined;
   remoteConnect: () => void;
-}
-
-interface Toolchain {
-  git: string | null;
-  arm_gcc: string | null;
-  make: string | null;
-  cmake: string | null;
-  ninja: string | null;
-  cube_programmer: string | null;
-}
-
-interface DebugTools {
-  gdb: string | null;
-  stlink_server: string | null;
-  openocd: string | null;
-  jlink_server: string | null;
 }
 
 let open = false;
@@ -125,6 +110,13 @@ export function showOnboarding(actions: OnboardingActions) {
       settings.update.checkOnStartup = updates.checked;
       saveSettings();
     });
+    const explorer = h("input", { type: "checkbox" }) as HTMLInputElement;
+    explorer.checked = settings.explorerContextMenu;
+    explorer.addEventListener("change", () => {
+      settings.explorerContextMenu = explorer.checked;
+      saveSettings();
+      void applyExplorerIntegration(true);
+    });
     return [
       h("p", { class: "muted", text: "A lightweight editor for STM32 and other embedded projects. Pick a look — you can change everything later from the View menu." }),
       h("h3", { text: "Color theme" }),
@@ -137,6 +129,7 @@ export function showOnboarding(actions: OnboardingActions) {
         toggle("Word Wrap", "Wrap long lines to the window width (Alt+Z)", () => settings.wordWrap, "view.wordWrap"),
         toggle("Show All Characters", "Spaces, tabs and line endings, like Notepad++", () => settings.renderWhitespace, "view.whitespace"),
         toggle("Minimap", "Code overview on the right", () => settings.minimap, "view.minimap"),
+        h("label", { class: "onb-check" }, explorer, h("span", {}, h("b", { text: "Add to the Windows Explorer menu" }), h("small", { class: "muted", text: "“Edit with Taara Editor” on files, “Open with Taara Editor” on folders" }))),
         h("label", { class: "onb-check" }, updates, h("span", {}, h("b", { text: "Check for updates automatically" }), h("small", { class: "muted", text: "From GitHub Releases, a few seconds after startup" }))),
       ),
     ];
@@ -154,11 +147,7 @@ export function showOnboarding(actions: OnboardingActions) {
         ...(action && !path ? [action] : []),
       );
     const load = async () => {
-      const [tc, dbg, clangd] = await Promise.all([
-        invoke<Toolchain>("toolchain_info").catch(() => null),
-        invoke<DebugTools>("debug_tools").catch(() => null),
-        clangdApi.find(settings.clangd.path).catch(() => null),
-      ]);
+      const [gitPath, clangd] = await Promise.all([invoke<string | null>("git_path").catch(() => null), clangdApi.find(settings.clangd.path).catch(() => null)]);
       const installBtn = h("button", { class: "onb-btn small", text: "Install" });
       installBtn.addEventListener("click", async () => {
         installBtn.disabled = true;
@@ -172,22 +161,15 @@ export function showOnboarding(actions: OnboardingActions) {
           installBtn.title = String(e);
         }
       });
-      const debugServer = dbg?.stlink_server ?? dbg?.openocd ?? dbg?.jlink_server ?? null;
       list.replaceChildren(
         row("clangd", "IntelliSense for C/C++", clangd ? `${clangd.version} (${clangd.source})` : null, clangdState() === "installing" ? "installing…" : "not found — Taara can download it (~20 MB)", installBtn),
-        row("Git", "Source Control view", tc?.git ?? null, "install Git for Windows (git-scm.com)"),
-        row("ARM GCC", "Build (arm-none-eabi-gcc)", tc?.arm_gcc ?? null, "install the Arm GNU Toolchain or STM32CubeIDE and add its bin folder to PATH"),
-        row("Make / CMake", "Build system", tc?.make ?? tc?.cmake ?? null, "install make (e.g. from xPack) or CMake"),
-        row("STM32CubeProgrammer", "Flash", tc?.cube_programmer ?? null, "install STM32CubeProgrammer (or STM32CubeIDE, which bundles it)"),
-        row("GDB server", "Debug (ST-LINK / OpenOCD / J-Link)", debugServer, "install STM32CubeIDE, OpenOCD or J-Link"),
-        row("arm-none-eabi-gdb", "Debugger", dbg?.gdb ?? null, "part of the Arm GNU Toolchain"),
+        row("Git", "Source Control view", gitPath, "install Git for Windows (git-scm.com)"),
       );
     };
     load();
     return [
       h("p", { class: "muted", text: "Taara uses the tools already on your machine. Nothing here is required to edit files — missing tools only disable the matching feature." }),
       list,
-      h("p", { class: "muted small", text: "Per-project build and flash commands: Build › Configure Tasks… (.taara/tasks.json)." }),
     ];
   }
 
@@ -206,15 +188,13 @@ export function showOnboarding(actions: OnboardingActions) {
       ["Command Palette", "view.commandPalette"],
       ["Search in Files", "view.search"],
       ["Go to Definition", "go.definition"],
-      ["Build", "build.build"],
-      ["Start Debugging", "debug.start"],
       ["Terminal", "view.terminal"],
     ];
     return [
       h(
         "div",
         { class: "onb-actions" },
-        action("Open Folder…", "Open an STM32CubeIDE, Makefile or CMake project", () => actions.exec("file.openFolder")),
+        action("Open Folder…", "Open a project folder", () => actions.exec("file.openFolder")),
         action("Open File…", "Edit a single file", () => actions.exec("file.open")),
         action("Connect to SSH Host…", "Edit files on a remote machine", () => actions.remoteConnect()),
         action("Browse Extensions", "Themes, icons, language grammars from Open VSX", () => actions.exec("view.extensions")),

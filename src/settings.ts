@@ -102,6 +102,8 @@ export interface Settings {
   sidebarView: string;
   outlineVisible: boolean;
   outlineWidth: number;
+  /** "Edit with Taara Editor" / "Open with Taara Editor" in the Windows Explorer menus (shell-integration.ts). */
+  explorerContextMenu: boolean;
   /** Activity bar items hidden from the bar (view ids, "ext:<container>", "outline"). */
   hiddenActivities: string[];
   disabledExtensions: string[];
@@ -116,10 +118,6 @@ export interface Settings {
   panelHeight: number;
   terminal: { defaultShell: string };
   serial: SerialSettings;
-  /** Breakpoints by lower-cased file path. */
-  breakpoints: Record<string, { path: string; lines: number[] }>;
-  /** Debug watch expressions. */
-  watch: string[];
   editor: EditorPrefs;
   files: FilePrefs;
   /** User keybindings: command id -> key ("Ctrl+Shift+K"); "" removes the default key. */
@@ -170,7 +168,8 @@ const defaults: Settings = {
   sidebarView: "explorer",
   outlineVisible: false,
   outlineWidth: 240,
-  hiddenActivities: ["debug"],
+  hiddenActivities: [],
+  explorerContextMenu: true,
   disabledExtensions: [],
   recentFolders: [],
   recentFiles: [],
@@ -194,8 +193,6 @@ const defaults: Settings = {
   panelHeight: 260,
   terminal: { defaultShell: "" },
   serial: { port: "", baudRate: 115200, dataBits: 8, parity: "none", stopBits: 1, flow: "none", dtr: true, rts: true, lineEnding: "crlf", timestamps: false, hex: false, hexSend: false, echo: true },
-  breakpoints: {},
-  watch: [],
   editor: {
     rulers: [],
     lineNumbers: "on",

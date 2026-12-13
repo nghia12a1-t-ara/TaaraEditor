@@ -14,7 +14,6 @@ let marginOn = false;
 const options = (): monaco.editor.IModelDecorationOptions => ({
   glyphMarginClassName: "bookmark-glyph",
   glyphMarginHoverMessage: { value: "Bookmark" },
-  // Its own lane: a breakpoint on the same line stays visible.
   glyphMargin: { position: monaco.editor.GlyphMarginLane.Right },
   stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
   overviewRuler: { color: "#3794ff", position: monaco.editor.OverviewRulerLane.Left },

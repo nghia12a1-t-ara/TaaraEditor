@@ -82,7 +82,6 @@ export class StatusBar {
     this.render();
   }
 
-  private build: { text: string; title: string; cls: string; onClick?: () => void } = { text: "", title: "", cls: "" };
   private serial: { text: string; title: string; onClick?: () => void } = { text: "", title: "" };
 
   private remote: { text: string; title: string; cls: string; onClick?: () => void } = { text: "", title: "", cls: "" };
@@ -132,11 +131,6 @@ export class StatusBar {
     this.render();
   }
 
-  setBuildStatus(text: string, title: string, cls: string, onClick?: () => void) {
-    this.build = { text, title, cls, onClick };
-    this.render();
-  }
-
   onProblemsClick(fn: () => void) {
     this.problemsClick = fn;
   }
@@ -174,7 +168,6 @@ export class StatusBar {
       ...(this.index.text ? [this.item(`⚡ ${this.index.text}`, this.index.title, this.index.onClick)] : []),
       ...(this.clangd.text ? [Object.assign(this.item(this.clangd.text, this.clangd.title, this.clangd.onClick), { className: `status-item clickable ${this.clangd.cls}` })] : []),
       this.problems(),
-      ...(this.build.text ? [Object.assign(this.item(this.build.text, this.build.title, this.build.onClick), { className: `status-item clickable ${this.build.cls}` })] : []),
       ...(this.serial.text ? [Object.assign(this.item(this.serial.text, this.serial.title, this.serial.onClick), { className: `status-item clickable serial-status${this.serial.text.includes("⚠") ? " warning" : ""}` })] : []),
       ...this.extElements(1),
       ...[...this.messages.values()].slice(-1).map((m) => this.item(renderCodicons(m), m)),

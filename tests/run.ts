@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { interpretProps, matchesGlob, parseEditorConfig, resolveProps } from "../src/editorconfig-core.ts";
 import { transformLines } from "../src/line-transform.ts";
 import { groupByLetter, hasNoExtension, languageFromContent } from "../src/language-detect.ts";
-import { LineStamper, hexDump, parseHex, portLabel, portsInCommand } from "../src/serial-format.ts";
+import { LineStamper, hexDump, parseHex, portLabel } from "../src/serial-format.ts";
 import { compareTasks, dateLabel, formatDate, parseDateWord, parseQuickAdd, remindersFor, taskGroup, titleFromLine, type PlanTask } from "../src/planning-core.ts";
 import { comboFromEvent, displayCombo, needsModifier, normalizeBinding, normalizeCombo } from "../src/keys.ts";
 
@@ -184,11 +184,6 @@ test("hex input", () => {
   assert.deepEqual([...parseHex("5 A")], [5, 10]);
   assert.throws(() => parseHex("hello"), /not a hex number/);
   assert.throws(() => parseHex("55A"), /odd number/);
-});
-test("COM ports in a flash command", () => {
-  assert.deepEqual(portsInCommand('STM32_Programmer_CLI -c port=com5 br=115200 -w "a.bin" 0x08000000'), ["COM5"]);
-  assert.deepEqual(portsInCommand("st-flash write a.bin 0x8000000"), []);
-  assert.deepEqual(portsInCommand("x COM3 y COM3 COM12"), ["COM3", "COM12"]);
 });
 test("port labels", () => {
   assert.equal(portLabel({ name: "COM5", description: "USB Serial Device (COM5)", manufacturer: "" }), "COM5 — USB Serial Device");
